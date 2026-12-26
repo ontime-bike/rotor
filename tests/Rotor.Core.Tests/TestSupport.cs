@@ -43,6 +43,16 @@ internal sealed class BlockingDispatcher : ITaskDispatcher
     }
 }
 
+/// <summary>Steps the wall clock back without affecting timestamps or timers.</summary>
+internal sealed class RollbackClock() : FakeTimeProvider(TestNode.Start)
+{
+    public TimeSpan Rollback { get; set; }
+
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow() - Rollback;
+
+    public override long GetTimestamp() => base.GetUtcNow().UtcTicks;
+}
+
 internal sealed class TempDirectory : IDisposable
 {
     public string Path { get; } = Directory.CreateTempSubdirectory("rotor-tests-").FullName;

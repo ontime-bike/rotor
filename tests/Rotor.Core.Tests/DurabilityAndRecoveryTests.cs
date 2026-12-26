@@ -242,4 +242,21 @@ public class DurabilityAndRecoveryTests
             Assert.Single(succeeded, true);
         }
     }
+
+    [Fact]
+    public async Task ClockRollbackDoesNotExtendTheCommitWindow()
+    {
+        using var directory = new TempDirectory();
+        var storage = new FaultyStorage(new FileSystemStorage(directory.Path));
+        var clock = new RollbackClock();
+        await using var node = await TestNode.StartAsync(
+            storage, new RecordingDispatcher(), clock, TestNode.Options(DurabilityMode.CommitWindow, flushIntervalMs: 50));
+        await node.EnqueueAsync("a", default, TestNode.Start + Hour);
+
+        clock.Rollback = Hour;
+        await node.AdvanceAsync(clock, TimeSpan.FromMilliseconds(50));
+        await node.GetStatsAsync();
+
+        Assert.Equal(1, storage.Appends);
+    }
 }

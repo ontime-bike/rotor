@@ -340,7 +340,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
         if (_bufferedEntries++ == 0)
         {
-            _firstBufferedAt = Now;
+            _firstBufferedAt = _time.GetTimestamp();
         }
 
         _opsSinceSnapshot++;
@@ -383,7 +383,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 if (CommitWindow && (stopping
                     || _bufferedEntries >= _options.Durability.MaxBatchSize
-                    || (_bufferedEntries > 0 && Now - _firstBufferedAt >= _options.Durability.FlushIntervalMs)))
+                    || (_bufferedEntries > 0 && FlushDueInMs() <= 0)))
                 {
                     await FlushAsync();
                 }
@@ -527,6 +527,10 @@ public sealed class PartitionEngine : IAsyncDisposable
         _lastSnapshotAt = now;
     }
 
+    // Monotonic, so that wall clock corrections cannot stretch the commit window.
+    private long FlushDueInMs() =>
+        _options.Durability.FlushIntervalMs - (long)_time.GetElapsedTime(_firstBufferedAt).TotalMilliseconds;
+
     private long NextWakeDelayMs()
     {
         var now = Now;
@@ -543,7 +547,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
         if (_bufferedEntries > 0)
         {
-            wakeAt = Math.Min(wakeAt, _firstBufferedAt + _options.Durability.FlushIntervalMs);
+            wakeAt = Math.Min(wakeAt, now + FlushDueInMs());
         }
 
         return Math.Max(1, wakeAt - now);
