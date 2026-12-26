@@ -1,6 +1,6 @@
 # Rotor Architecture
 
-Rotor is a high-performance, persistent, partitioned task scheduling and dispatching service written in **C# (.NET)**. It replaces database-polled scheduling loops (which bottleneck around ~3,000 tasks/sec due to row locks, transactions, and index churn) with an in-memory **carousel slot index**, **single-writer partitions**, and **pluggable WAL + snapshot persistence**.
+Rotor is a high-performance, persistent, partitioned task scheduling and dispatching service written in **C# (.NET)**. It replaces the coupled database-polled + message-broker pipeline (where broker disk persistence/ACK latency holds database transactions and locks open, bottlenecking around ~3,000 tasks/sec) with an in-memory **carousel slot index**, **single-writer partitions**, **pluggable WAL + snapshot persistence**, and **decoupled direct transport**.
 
 ---
 
@@ -141,10 +141,10 @@ Because partitions are self-contained, the core engine is identical in both mode
 
 ## 8. Transport Abstraction (`ITaskDispatcher`)
 
-Consumer I/O is decoupled from the scheduling engine:
+Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
 
-- **`Rotor.Transport.RabbitMq`**: Batched publisher confirms and consumer reschedules—allows incremental migration from the existing RabbitMQ-based consumers.
-- **`Rotor.Transport.Grpc`**: Bidirectional streaming for lower per-task overhead and higher throughput when RabbitMQ becomes the bottleneck.
+- **`Rotor.Transport.Grpc` (Primary)**: Direct bidirectional gRPC streaming between Rotor and consumers. Eliminates broker disk-persistence/ACK overhead in the hot path and maximizes throughput.
+- **`Rotor.Transport.RabbitMq` (Optional)**: Batched publishes and reschedule consumption for incremental migration from existing RabbitMQ-based consumers.
 
 ---
 
@@ -194,7 +194,7 @@ Rotor.sln
       "MaxBatchSize": 500
     },
     "Transport": {
-      "Provider": "RabbitMq" // "RabbitMq" | "Grpc"
+      "Provider": "Grpc" // "Grpc" | "RabbitMq"
     }
   }
 }
@@ -217,5 +217,5 @@ Expose OpenTelemetry metrics and structured logs per partition:
 ## 12. Implementation Phases
 
 1. **Phase 1 — Core & Single-Node**: `Rotor.Core` (`CarouselIndex`, `PartitionEngine`, WAL/snapshot framing), `Rotor.Storage.Memory`, `Rotor.Storage.FileSystem`, `Rotor.Cluster.SingleNode`, unit/recovery tests, and throughput benchmarks.
-2. **Phase 2 — Transport & Host**: `Rotor.Host`, `Rotor.Transport.RabbitMq` (migration path for existing consumers), and OpenTelemetry metrics.
+2. **Phase 2 — Transport & Host**: `Rotor.Host`, `Rotor.Transport.Grpc` (primary high-throughput streaming transport), optional `Rotor.Transport.RabbitMq` adapter, and OpenTelemetry metrics.
 3. **Phase 3 — Multi-Node & Blob**: `Rotor.Storage.AzureBlob`, `Rotor.Cluster.Distributed` (leases + fencing tokens), and internal gRPC forwarding.
