@@ -1,0 +1,221 @@
+# Rotor Architecture
+
+Rotor is a high-performance, persistent, partitioned task scheduling and dispatching service written in **C# (.NET)**. It replaces the coupled database-polled + message-broker pipeline (where broker disk persistence/ACK latency holds database transactions and locks open, bottlenecking around ~3,000 tasks/sec) with an in-memory **carousel slot index**, **single-writer partitions**, **pluggable WAL + snapshot persistence**, and **decoupled direct transport**.
+
+---
+
+## 1. Goals & Requirements
+
+- **Task model**: Each task has a `TaskId`, opaque `Payload`, and `ScheduleAt` timestamp.
+- **Lifecycle**: Rotor dispatches eligible tasks (`ScheduleAt <= now`, oldest first) to consumers. Consumers process the task and reschedule it—normally in the future, occasionally in the past.
+- **Atomicity**: Every state transition (`Scheduled -> InFlight -> Scheduled`) is atomic and version-checked so duplicate ACKs or concurrent reschedules cannot corrupt state.
+- **Durability**: Configurable per environment—supports both **commit-window (group commit)** for high throughput and **immediate flush** for zero-RPO durability.
+- **Pluggable persistence**: Supports **Memory**, **FileSystem**, and **Blob storage** (e.g. Azure Blob Storage) behind a single storage interface.
+- **Dual deployment modes**:
+  - **Single-node** for local development and small deployments (zero external coordination).
+  - **Multi-node** for production horizontal scaling and failover.
+
+---
+
+## 2. High-Level Data Flow
+
+```mermaid
+flowchart LR
+    P[Producers] -->|Enqueue| R[Router: hash(taskId) % N]
+    C[Consumers] -->|Reschedule (taskId, version, nextAt)| R
+    R --> PE[PartitionEngine (Single-Writer Channel)]
+    PE --> CI[CarouselIndex (Slots + Occupied Min-Heap)]
+    PE --> WAL[Durability Layer (Immediate / CommitWindow)]
+    WAL --> SB[(IRotorStorage: Memory / FileSystem / Blob)]
+    PE -->|Dispatch oldest eligible| TD[ITaskDispatcher (RabbitMQ / gRPC)]
+    TD --> C
+```
+
+---
+
+## 3. Core Data Model & State Machine
+
+Each task lives in exactly one partition (`partitionId = hash(taskId) % PartitionCount`):
+
+```csharp
+public sealed record TaskItem(
+    string TaskId,
+    ReadOnlyMemory<byte> Payload,
+    long ScheduleAtUnixMs,
+    long Version,
+    TaskState State,
+    long? LeaseExpiresAtUnixMs);
+
+public enum TaskState : byte
+{
+    Scheduled = 0,
+    InFlight = 1
+}
+```
+
+### State Transitions
+
+1. **Enqueue**: Creates `TaskItem(version: 1, state: Scheduled)` and inserts `TaskId` into `slotId = ScheduleAtUnixMs / SlotGranularityMs`.
+2. **Dispatch**: When `slotId <= currentSlot`, moves `TaskItem` from `Scheduled(v)` to `InFlight(v, leaseExpiresAt = now + leaseDuration)` and removes it from the slot.
+3. **Reschedule**: Consumer submits `(taskId, expectedVersion, newScheduleAt, optionalNewPayload)`.
+   - If `task.Version == expectedVersion` and `task.State == InFlight`: increments `Version` to `v + 1`, updates `ScheduleAt` (and `Payload` if provided), sets `State = Scheduled`, and inserts into the target slot.
+   - If `expectedVersion` does not match: safely ignored (idempotent handling of duplicate/stale consumer responses).
+4. **Lease Expiry (Recovery)**: If an `InFlight` task is not rescheduled before `LeaseExpiresAtUnixMs`, the partition transitions it back to `Scheduled(v + 1)` in the current slot (at-least-once delivery; consumers must be idempotent on `(TaskId, Version)`).
+
+---
+
+## 4. Carousel Slot Index & Past Rescheduling
+
+Each partition maintains a `CarouselIndex` in memory:
+
+- **Slot granularity**: Configurable (`SlotGranularityMs`, default `1000` ms or `100` ms).
+- **Slot map**: `Dictionary<long, HashSet<string>>` mapping `slotId -> set of TaskIds`.
+- **Occupied-slot index**: `PriorityQueue<long, long>` (min-heap of non-empty `slotId`s) paired with a `HashSet<long>` to prevent duplicate heap entries.
+
+### Dispatch Loop
+On each tick (or immediately when a due task is inserted):
+1. Compute `currentSlot = nowUnixMs / SlotGranularityMs`.
+2. While the min-heap's minimum `slotId <= currentSlot`:
+   - Pop `slotId` and drain its tasks.
+   - If strict sub-slot ordering is required, sort the slot's tasks by `ScheduleAtUnixMs` before dispatching.
+   - Transition each task to `InFlight` and emit to `ITaskDispatcher`.
+
+### Handling Past Rescheduling
+When a consumer reschedules a task with `newScheduleAt < now`:
+- Its `slotId` is strictly less than `currentSlot`.
+- Inserting `slotId` into the occupied-slot min-heap automatically places it at the **front** of the next dispatch pass, preserving oldest-first ordering in O(log S) without scanning empty slots between `newScheduleAt` and `now`.
+
+---
+
+## 5. Partitioned Single-Writer Engine
+
+Each partition runs a dedicated `PartitionEngine` backed by a bounded `System.Threading.Channels.Channel<PartitionCommand>` configured with `SingleReader = true`:
+
+- **Zero lock contention**: Only the partition's single reader loop mutates the task map, carousel index, and WAL buffer.
+- **High throughput**: One partition comfortably handles tens of thousands of in-memory transitions per second; `N` partitions scale linearly across CPU cores and nodes.
+- **Backpressure**: Bounded channels and configurable `MaxInFlightPerPartition` protect memory and downstream consumers.
+
+---
+
+## 6. Pluggable Persistence & Configurable Durability
+
+### Storage Interface (`IRotorStorage`)
+Every partition persists to an isolated prefix (`partitions/{partitionId}/`) using two primitives:
+- **WAL segments**: Append-only binary log of `WalEntry` records (`Enqueue`, `Dispatch`, `Reschedule`, `RequeueExpired`, `Delete`), tagged with the partition's **fencing token** (`Epoch`).
+- **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated.
+
+On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and rebuilds the `CarouselIndex` in memory.
+
+### Backends
+
+| Backend | Package | WAL Mechanism | Snapshot Mechanism | Best For |
+|---|---|---|---|---|
+| **Memory** | `Rotor.Storage.Memory` | No-op | No-op | Unit tests, ephemeral dev |
+| **FileSystem** | `Rotor.Storage.FileSystem` | Append-only segment files + `Flush(flushToDisk: true)` | Atomic temp-file write + rename | Single-node dev/staging, local NVMe |
+| **Azure Blob** | `Rotor.Storage.AzureBlob` | Append Blob or batched Block Blob segments | Block Blob + atomic manifest pointer | Multi-node production with shared durable state |
+
+### Durability Modes (`DurabilityMode`)
+Configured per deployment via `DurabilityOptions`:
+
+- **`Immediate`**: Flushes each WAL batch to `IRotorStorage` before acknowledging an `Enqueue`/`Reschedule` or emitting a `Dispatch`. Guarantees RPO = 0; throughput is bounded by storage flush latency.
+- **`CommitWindow`**: Buffers `WalEntry` records in memory and flushes when either `MaxBatchSize` (e.g. `500` ops) or `FlushIntervalMs` (e.g. `10–100` ms) is reached. Maximizes throughput (especially critical for Blob storage) with bounded RPO (`<= FlushIntervalMs`).
+- **`None`**: Disables WAL and snapshots (paired with `Rotor.Storage.Memory`).
+
+---
+
+## 7. Deployment Modes: Single-Node vs. Multi-Node
+
+Because partitions are self-contained, the core engine is identical in both modes; only `IPartitionCoordinator` changes.
+
+### Single-Node Mode (`Rotor.Cluster.SingleNode`)
+- Assigns all partitions `0..N-1` to the local process at startup.
+- Zero external coordination dependencies; pairs naturally with `Memory` or `FileSystem` storage for local development.
+
+### Multi-Node Mode (`Rotor.Cluster.Distributed`)
+- **Partition leasing**: Nodes compete for leases on partitions `0..N-1` (e.g. via Azure Blob Leases when using Blob storage, or Redis/PostgreSQL leases) and rebalance to hold roughly `N / LiveNodes` partitions each.
+- **Fencing tokens (`Epoch`)**: Every lease acquisition increments a monotonic `Epoch` for that partition. `IRotorStorage` rejects any WAL/snapshot write carrying a stale `Epoch`, preventing split-brain corruption if a paused node wakes up.
+- **Failover**: When a node dies, its leases expire; surviving nodes acquire the orphaned partitions, load each partition's latest snapshot + WAL tail from shared storage, and resume dispatching.
+- **Request routing**: Producers and consumers route by `hash(taskId) % N` to the owning node (or send to any node, which forwards internally over gRPC).
+
+---
+
+## 8. Transport Abstraction (`ITaskDispatcher`)
+
+Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
+
+- **`Rotor.Transport.Grpc` (Primary)**: Direct bidirectional gRPC streaming between Rotor and consumers. Eliminates broker disk-persistence/ACK overhead in the hot path and maximizes throughput.
+- **`Rotor.Transport.RabbitMq` (Optional)**: Batched publishes and reschedule consumption for incremental migration from existing RabbitMQ-based consumers.
+
+---
+
+## 9. C# / .NET Solution Structure
+
+```text
+Rotor.sln
+├── docs/
+│   └── architecture.md
+├── src/
+│   ├── Rotor.Core/                 # TaskItem, CarouselIndex, PartitionEngine, core interfaces
+│   ├── Rotor.Storage.Memory/       # In-memory IRotorStorage
+│   ├── Rotor.Storage.FileSystem/   # Local disk WAL + snapshots
+│   ├── Rotor.Storage.AzureBlob/    # Azure Blob WAL + snapshots
+│   ├── Rotor.Cluster.SingleNode/   # Local static partition ownership
+│   ├── Rotor.Cluster.Distributed/  # Lease-based multi-node coordinator + fencing
+│   ├── Rotor.Transport.RabbitMq/   # RabbitMQ dispatcher & reschedule consumer
+│   ├── Rotor.Transport.Grpc/       # gRPC streaming transport + internal forwarding
+│   └── Rotor.Host/                 # ASP.NET Core / Generic Host, DI, health checks, OTel
+└── tests/
+    ├── Rotor.Core.Tests/           # Unit, carousel, lease-expiry, and crash-recovery tests
+    └── Rotor.Benchmarks/           # BenchmarkDotNet throughput & latency suites
+```
+
+---
+
+## 10. Configuration Schema (`appsettings.json`)
+
+```json
+{
+  "Rotor": {
+    "PartitionCount": 64,
+    "SlotGranularityMs": 1000,
+    "DefaultLeaseDurationMs": 30000,
+    "Cluster": {
+      "Mode": "SingleNode" // "SingleNode" | "Distributed"
+    },
+    "Storage": {
+      "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob"
+      "ConnectionString": "./data/rotor",
+      "SnapshotIntervalOps": 50000,
+      "SnapshotIntervalSeconds": 60
+    },
+    "Durability": {
+      "Mode": "CommitWindow", // "None" | "Immediate" | "CommitWindow"
+      "FlushIntervalMs": 20,
+      "MaxBatchSize": 500
+    },
+    "Transport": {
+      "Provider": "Grpc" // "Grpc" | "RabbitMq"
+    }
+  }
+}
+```
+
+---
+
+## 11. Observability
+
+Expose OpenTelemetry metrics and structured logs per partition:
+- `rotor.tasks.dispatched` (counter)
+- `rotor.tasks.rescheduled` (counter, tagged `in_past=true|false`)
+- `rotor.tasks.lease_expired` (counter)
+- `rotor.dispatch.lag_ms` (histogram: `now - schedule_at`)
+- `rotor.wal.flush_duration_ms` & `rotor.wal.batch_size` (histograms)
+- `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
+
+---
+
+## 12. Implementation Phases
+
+1. **Phase 1 — Core & Single-Node**: `Rotor.Core` (`CarouselIndex`, `PartitionEngine`, WAL/snapshot framing), `Rotor.Storage.Memory`, `Rotor.Storage.FileSystem`, `Rotor.Cluster.SingleNode`, unit/recovery tests, and throughput benchmarks.
+2. **Phase 2 — Transport & Host**: `Rotor.Host`, `Rotor.Transport.Grpc` (primary high-throughput streaming transport), optional `Rotor.Transport.RabbitMq` adapter, and OpenTelemetry metrics.
+3. **Phase 3 — Multi-Node & Blob**: `Rotor.Storage.AzureBlob`, `Rotor.Cluster.Distributed` (leases + fencing tokens), and internal gRPC forwarding.
