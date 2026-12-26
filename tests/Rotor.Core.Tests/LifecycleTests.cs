@@ -129,4 +129,24 @@ public class LifecycleTests
             Assert.True(received.Add((await dispatcher.NextAsync()).TaskId));
         }
     }
+
+    [Fact]
+    public async Task ExpiredDeliveriesStillQueuedAreNotSent()
+    {
+        var clock = TestNode.Clock();
+        var dispatcher = new BlockingDispatcher();
+        await using var node = await TestNode.StartAsync(new MemoryStorage(), dispatcher, clock, TestNode.Options(maxBatch: 1));
+        await node.EnqueueAsync("a", default, TestNode.Start);
+        await dispatcher.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await node.EnqueueAsync("b", default, TestNode.Start);
+
+        await node.AdvanceAsync(clock, TimeSpan.FromSeconds(30));
+        await node.GetStatsAsync();
+        await node.GetStatsAsync();
+        dispatcher.Release.SetResult();
+
+        await dispatcher.Inner.NextAsync();
+        var retries = new[] { await dispatcher.Inner.NextAsync(), await dispatcher.Inner.NextAsync() };
+        Assert.All(retries, d => Assert.Equal(2, d.Version));
+    }
 }

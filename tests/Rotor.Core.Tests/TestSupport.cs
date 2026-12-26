@@ -27,6 +27,22 @@ internal sealed class RecordingDispatcher : ITaskDispatcher
     public bool IsEmpty => !_received.Reader.TryPeek(out _);
 }
 
+internal sealed class BlockingDispatcher : ITaskDispatcher
+{
+    public RecordingDispatcher Inner { get; } = new();
+
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    {
+        Entered.TrySetResult();
+        await Release.Task.WaitAsync(cancellationToken);
+        await Inner.DispatchAsync(batch, cancellationToken);
+    }
+}
+
 internal sealed class TempDirectory : IDisposable
 {
     public string Path { get; } = Directory.CreateTempSubdirectory("rotor-tests-").FullName;

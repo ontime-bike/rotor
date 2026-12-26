@@ -560,7 +560,16 @@ public sealed class PartitionEngine : IAsyncDisposable
                 var batch = new List<TaskDispatch>();
                 while (batch.Count < _options.Durability.MaxBatchSize && reader.TryRead(out var dispatch))
                 {
-                    batch.Add(dispatch);
+                    // An expired attempt is redelivered by the lease sweep.
+                    if (dispatch.LeaseExpiresAtUnixMs > Now)
+                    {
+                        batch.Add(dispatch);
+                    }
+                }
+
+                if (batch.Count == 0)
+                {
+                    continue;
                 }
 
                 try
