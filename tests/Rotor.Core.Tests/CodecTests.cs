@@ -52,11 +52,11 @@ public class CodecTests
     [Fact]
     public void SnapshotRoundTripsAndRejectsCorruption()
     {
-        var data = SnapshotCodec.Encode(42, [new TaskItem("a", new byte[] { 9 }, 5, 2, TaskState.InFlight, 100)]).ToArray();
+        var data = SnapshotCodec.Encode(42, 3, [new TaskItem("a", new byte[] { 9 }, 5, 2, TaskState.InFlight, 100)]).ToArray();
 
         var snapshot = SnapshotCodec.Decode(data);
         var task = Assert.Single(snapshot.Tasks);
-        Assert.Equal(42, snapshot.LastAppliedSequence);
+        Assert.Equal((42L, 3L), (snapshot.LastAppliedSequence, snapshot.DeletedVersion));
         Assert.Equal(("a", 5L, 2L, TaskState.InFlight, 100L),
             (task.TaskId, task.ScheduleAtUnixMs, task.Version, task.State, task.LeaseExpiresAtUnixMs!.Value));
         Assert.Equal([9], task.Payload.ToArray());

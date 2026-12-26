@@ -91,9 +91,10 @@ public class LifecycleTests
         await node.AdvanceAsync(clock, TimeSpan.FromSeconds(20));
         await node.EnqueueAsync("a", default, clock.GetUtcNow());
         await dispatcher.NextAsync();
+        Assert.Equal(RescheduleResult.VersionMismatch, await node.RescheduleAsync("a", 1, clock.GetUtcNow()));
         await node.AdvanceAsync(clock, TimeSpan.FromSeconds(10));
 
-        Assert.Equal((TaskState.InFlight, 1L), ((await node.GetAsync("a"))!.State, (await node.GetAsync("a"))!.Version));
+        Assert.Equal((TaskState.InFlight, 2L), ((await node.GetAsync("a"))!.State, (await node.GetAsync("a"))!.Version));
     }
 
     [Fact]

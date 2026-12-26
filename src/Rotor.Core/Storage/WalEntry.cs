@@ -20,4 +20,4 @@ public sealed record WalEntry(
     long? LeaseExpiresAtUnixMs,
     ReadOnlyMemory<byte>? Payload);
 
-public sealed record Snapshot(long LastAppliedSequence, IReadOnlyList<TaskItem> Tasks);
+public sealed record Snapshot(long LastAppliedSequence, long DeletedVersion, IReadOnlyList<TaskItem> Tasks);

@@ -4,17 +4,18 @@ using System.Text;
 
 namespace Rotor.Core.Storage;
 
-/// <summary>Layout: magic, last applied sequence, task count, tasks, CRC32 of everything before it.</summary>
+/// <summary>Layout: magic, last applied sequence, highest deleted version, task count, tasks, CRC32 of everything before it.</summary>
 public static class SnapshotCodec
 {
-    private const uint Magic = 0x31544F52; // "ROT1"
+    private const uint Magic = 0x32544F52; // "ROT2"
 
-    public static ReadOnlyMemory<byte> Encode(long lastAppliedSequence, IReadOnlyCollection<TaskItem> tasks)
+    public static ReadOnlyMemory<byte> Encode(long lastAppliedSequence, long deletedVersion, IReadOnlyCollection<TaskItem> tasks)
     {
         var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8);
         writer.Write(Magic);
         writer.Write(lastAppliedSequence);
+        writer.Write(deletedVersion);
         writer.Write(tasks.Count);
         foreach (var task in tasks)
         {
@@ -35,7 +36,7 @@ public static class SnapshotCodec
 
     public static Snapshot Decode(ReadOnlyMemory<byte> data)
     {
-        if (data.Length < 20
+        if (data.Length < 28
             || Crc32.HashToUInt32(data.Span[..^4]) != BinaryPrimitives.ReadUInt32LittleEndian(data.Span[^4..]))
         {
             throw new InvalidDataException("Snapshot is truncated or corrupt.");
@@ -48,6 +49,7 @@ public static class SnapshotCodec
         }
 
         var lastApplied = reader.ReadInt64();
+        var deletedVersion = reader.ReadInt64();
         var tasks = new TaskItem[reader.ReadInt32()];
         for (var i = 0; i < tasks.Length; i++)
         {
@@ -60,6 +62,6 @@ public static class SnapshotCodec
             tasks[i] = new TaskItem(taskId, payload, scheduleAt, version, state, lease < 0 ? null : lease);
         }
 
-        return new Snapshot(lastApplied, tasks);
+        return new Snapshot(lastApplied, deletedVersion, tasks);
     }
 }

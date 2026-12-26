@@ -55,7 +55,7 @@ public enum TaskState : byte
 
 ### State Transitions
 
-1. **Enqueue**: Creates `TaskItem(version: 1, state: Scheduled)` and inserts `TaskId` into `slotId = ScheduleAtUnixMs / SlotGranularityMs`.
+1. **Enqueue**: Creates `TaskItem(version: 1, state: Scheduled)` (the version starts above that of any task deleted from the partition, so a reused ID ignores old acknowledgments) and inserts `TaskId` into `slotId = ScheduleAtUnixMs / SlotGranularityMs`.
 2. **Dispatch**: When `slotId <= currentSlot`, moves `TaskItem` from `Scheduled(v)` to `InFlight(v, leaseExpiresAt = now + leaseDuration)` and removes it from the slot.
 3. **Reschedule**: Consumer submits `(taskId, expectedVersion, newScheduleAt, optionalNewPayload)`.
    - If `task.Version == expectedVersion` and `task.State == InFlight`: increments `Version` to `v + 1`, updates `ScheduleAt` (and `Payload` if provided), sets `State = Scheduled`, and inserts into the target slot.

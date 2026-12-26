@@ -29,6 +29,7 @@ public sealed class PartitionEngine : IAsyncDisposable
     private readonly CarouselIndex _carousel;
     private readonly PriorityQueue<(string TaskId, long Version), long> _leases = new();
     private int _inFlight;
+    private long _deletedVersion;
 
     private readonly MemoryStream _walBuffer = new();
     private int _bufferedEntries;
@@ -121,7 +122,8 @@ public sealed class PartitionEngine : IAsyncDisposable
                     return false;
                 }
 
-                Commit(WalEntryType.Enqueue, new TaskItem(taskId, copy, scheduleAtUnixMs, 1, TaskState.Scheduled, null), copy);
+                var task = new TaskItem(taskId, copy, scheduleAtUnixMs, _deletedVersion + 1, TaskState.Scheduled, null);
+                Commit(WalEntryType.Enqueue, task, copy);
                 return true;
             },
             cancellationToken);
@@ -246,6 +248,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         {
             var snapshot = SnapshotCodec.Decode(data);
             _sequence = snapshot.LastAppliedSequence;
+            _deletedVersion = snapshot.DeletedVersion;
             foreach (var task in snapshot.Tasks)
             {
                 Apply(task.TaskId, task);
@@ -309,6 +312,8 @@ public sealed class PartitionEngine : IAsyncDisposable
 
         if (next is null)
         {
+            // A reused ID must not accept acknowledgments meant for the deleted task.
+            _deletedVersion = Math.Max(_deletedVersion, previous?.Version ?? 0);
             _tasks.Remove(taskId);
             return;
         }
@@ -517,7 +522,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
 
         await FlushAsync();
-        await _storage.WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _tasks.Values), CancellationToken.None);
+        await _storage.WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _deletedVersion, _tasks.Values), CancellationToken.None);
         _opsSinceSnapshot = 0;
         _lastSnapshotAt = now;
     }

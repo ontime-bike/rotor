@@ -193,4 +193,24 @@ public class DurabilityAndRecoveryTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => TestNode.StartAsync(
             directory.Path, new RecordingDispatcher(), TestNode.Clock(), TestNode.Options(partitions: 3)));
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50_000)]
+    public async Task ReusedTaskIdStaysAboveDeletedVersionsAfterRestart(int snapshotOps)
+    {
+        using var directory = new TempDirectory();
+        var clock = TestNode.Clock();
+        var options = TestNode.Options(snapshotOps: snapshotOps);
+        await using (var node = await TestNode.StartAsync(directory.Path, new RecordingDispatcher(), clock, options))
+        {
+            await node.EnqueueAsync("a", default, TestNode.Start + Hour);
+            await node.DeleteAsync("a", 1);
+        }
+
+        await using var restarted = await TestNode.StartAsync(directory.Path, new RecordingDispatcher(), clock, options);
+        await restarted.EnqueueAsync("a", default, TestNode.Start + Hour);
+
+        Assert.Equal(2, (await restarted.GetAsync("a"))!.Version);
+    }
 }
