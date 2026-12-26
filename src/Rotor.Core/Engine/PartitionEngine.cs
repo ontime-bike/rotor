@@ -576,6 +576,9 @@ public sealed class PartitionEngine : IAsyncDisposable
                     continue;
                 }
 
+                // The queue can span several passes, and a later one may hold older work.
+                batch.Sort(static (x, y) => x.ScheduleAtUnixMs.CompareTo(y.ScheduleAtUnixMs));
+
                 try
                 {
                     await _dispatcher.DispatchAsync(batch, token);

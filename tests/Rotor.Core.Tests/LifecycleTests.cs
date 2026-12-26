@@ -149,4 +149,22 @@ public class LifecycleTests
         var retries = new[] { await dispatcher.Inner.NextAsync(), await dispatcher.Inner.NextAsync() };
         Assert.All(retries, d => Assert.Equal(2, d.Version));
     }
+
+    [Fact]
+    public async Task QueuedBatchIsOrderedOldestFirst()
+    {
+        var clock = TestNode.Clock();
+        var dispatcher = new BlockingDispatcher();
+        await using var node = await TestNode.StartAsync(new MemoryStorage(), dispatcher, clock, TestNode.Options());
+        await node.EnqueueAsync("blocker", default, TestNode.Start);
+        await dispatcher.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await node.EnqueueAsync("newer", default, TestNode.Start);
+        await node.EnqueueAsync("older", default, TestNode.Start - TimeSpan.FromDays(1));
+
+        dispatcher.Release.SetResult();
+
+        await dispatcher.Inner.NextAsync();
+        Assert.Equal("older", (await dispatcher.Inner.NextAsync()).TaskId);
+        Assert.Equal("newer", (await dispatcher.Inner.NextAsync()).TaskId);
+    }
 }

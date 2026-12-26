@@ -10,7 +10,7 @@ public sealed record TaskDispatch(
 public interface ITaskDispatcher
 {
     /// <summary>
-    /// Sends tasks of one partition, ordered oldest first. Called concurrently for different partitions.
+    /// Sends tasks of one partition; each batch is ordered oldest first. Called concurrently for different partitions.
     /// Tasks that are not rescheduled (including after a failure here) are redelivered when their lease expires.
     /// </summary>
     ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken);
