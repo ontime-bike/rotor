@@ -259,4 +259,20 @@ public class DurabilityAndRecoveryTests
 
         Assert.Equal(1, storage.Appends);
     }
+
+    [Fact]
+    public async Task DispatcherFailingDuringShutdownStillReleasesStorage()
+    {
+        using var directory = new TempDirectory();
+        var dispatcher = new FailsOnCancelDispatcher();
+        var node = await TestNode.StartAsync(
+            new FileSystemStorage(directory.Path), dispatcher, TestNode.Clock(), TestNode.Options());
+        await node.EnqueueAsync("a", default, TestNode.Start);
+        await dispatcher.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await node.DisposeAsync();
+
+        await using var restarted = await TestNode.StartAsync(
+            directory.Path, new RecordingDispatcher(), TestNode.Clock(), TestNode.Options());
+    }
 }

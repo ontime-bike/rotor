@@ -53,6 +53,24 @@ internal sealed class RollbackClock() : FakeTimeProvider(TestNode.Start)
     public override long GetTimestamp() => base.GetUtcNow().UtcTicks;
 }
 
+internal sealed class FailsOnCancelDispatcher : ITaskDispatcher
+{
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    {
+        Entered.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new IOException("Connection aborted.");
+        }
+    }
+}
+
 internal sealed class TempDirectory : IDisposable
 {
     public string Path { get; } = Directory.CreateTempSubdirectory("rotor-tests-").FullName;

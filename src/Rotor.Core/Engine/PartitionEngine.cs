@@ -580,7 +580,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                 {
                     await _dispatcher.DispatchAsync(batch, token);
                 }
-                catch (Exception exception) when (!token.IsCancellationRequested)
+                catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
                 {
                     _logger.LogError(
                         exception,
