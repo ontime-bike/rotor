@@ -16,17 +16,14 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
     {
         CreateDurableDirectory(_root);
         var path = Path.Combine(_root, "partition-count");
+
+        // Makes check-and-write exclusive: File.Move without overwrite is not atomic on Unix.
+        await using var guard = await LockAsync(path + ".lock", cancellationToken);
         if (!File.Exists(path))
         {
             var text = partitionCount.ToString(CultureInfo.InvariantCulture);
-            try
-            {
-                WriteAtomically(path, System.Text.Encoding.ASCII.GetBytes(text), overwrite: false);
-            }
-            catch (IOException) when (File.Exists(path))
-            {
-                // Another starter recorded its count first; validate against it.
-            }
+            WriteAtomically(path, System.Text.Encoding.ASCII.GetBytes(text));
+            return;
         }
 
         var stored = int.Parse(await File.ReadAllTextAsync(path, cancellationToken), CultureInfo.InvariantCulture);
@@ -57,24 +54,31 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
         DirectorySync.Flush(parent);
     }
 
-    private static void WriteAtomically(string path, ReadOnlySpan<byte> content, bool overwrite)
+    private static async Task<FileStream> LockAsync(string path, CancellationToken cancellationToken)
     {
-        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (attempt < 250)
+            {
+                await Task.Delay(20, cancellationToken);
+            }
+        }
+    }
+
+    private static void WriteAtomically(string path, ReadOnlySpan<byte> content)
+    {
+        var temporary = path + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write))
         {
             stream.Write(content);
             stream.Flush(flushToDisk: true);
         }
 
-        try
-        {
-            File.Move(temporary, path, overwrite);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
-
+        File.Move(temporary, path, overwrite: true);
         DirectorySync.Flush(Path.GetDirectoryName(path)!);
     }
 
@@ -125,7 +129,7 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
 
         public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
         {
-            WriteAtomically(SnapshotPath, snapshot.Span, overwrite: true);
+            WriteAtomically(SnapshotPath, snapshot.Span);
             _segment?.Dispose();
             _segment = null;
             foreach (var segment in Segments().OrderBy(s => s.Number).ToList())
