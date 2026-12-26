@@ -213,4 +213,33 @@ public class DurabilityAndRecoveryTests
 
         Assert.Equal(2, (await restarted.GetAsync("a"))!.Version);
     }
+
+    [Fact]
+    public async Task ConcurrentFirstStartsAgreeOnOnePartitionCount()
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            using var directory = new TempDirectory();
+            using var barrier = new Barrier(4);
+
+            var succeeded = await Task.WhenAll(Enumerable.Range(1, 4).Select(count => Task.Factory.StartNew(
+                () =>
+                {
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        new FileSystemStorage(directory.Path)
+                            .InitializeAsync(count, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                        return true;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return false;
+                    }
+                },
+                TaskCreationOptions.LongRunning)));
+
+            Assert.Single(succeeded, true);
+        }
+    }
 }

@@ -19,8 +19,14 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
         if (!File.Exists(path))
         {
             var text = partitionCount.ToString(CultureInfo.InvariantCulture);
-            WriteAtomically(path, System.Text.Encoding.ASCII.GetBytes(text));
-            return;
+            try
+            {
+                WriteAtomically(path, System.Text.Encoding.ASCII.GetBytes(text), overwrite: false);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Another starter recorded its count first; validate against it.
+            }
         }
 
         var stored = int.Parse(await File.ReadAllTextAsync(path, cancellationToken), CultureInfo.InvariantCulture);
@@ -51,16 +57,24 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
         DirectorySync.Flush(parent);
     }
 
-    private static void WriteAtomically(string path, ReadOnlySpan<byte> content)
+    private static void WriteAtomically(string path, ReadOnlySpan<byte> content, bool overwrite)
     {
-        var temporary = path + ".tmp";
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write))
         {
             stream.Write(content);
             stream.Flush(flushToDisk: true);
         }
 
-        File.Move(temporary, path, overwrite: true);
+        try
+        {
+            File.Move(temporary, path, overwrite);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+
         DirectorySync.Flush(Path.GetDirectoryName(path)!);
     }
 
@@ -111,7 +125,7 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
 
         public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
         {
-            WriteAtomically(SnapshotPath, snapshot.Span);
+            WriteAtomically(SnapshotPath, snapshot.Span, overwrite: true);
             _segment?.Dispose();
             _segment = null;
             foreach (var segment in Segments().OrderBy(s => s.Number).ToList())
