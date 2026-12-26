@@ -69,15 +69,15 @@ public enum TaskState : byte
 Each partition maintains a `CarouselIndex` in memory:
 
 - **Slot granularity**: Configurable (`SlotGranularityMs`, default `1000` ms or `100` ms).
-- **Slot map**: `Dictionary<long, HashSet<string>>` mapping `slotId -> set of TaskIds`.
+- **Slot map**: `Dictionary<long, SortedSet<(ScheduleAt, TaskId)>>` mapping `slotId -> tasks ordered by due time`.
 - **Occupied-slot index**: `PriorityQueue<long, long>` (min-heap of non-empty `slotId`s) paired with a `HashSet<long>` to prevent duplicate heap entries.
 
 ### Dispatch Loop
 On each tick (or immediately when a due task is inserted):
 1. Compute `currentSlot = nowUnixMs / SlotGranularityMs`.
 2. While the min-heap's minimum `slotId <= currentSlot`:
-   - Pop `slotId` and drain its tasks.
-   - If strict sub-slot ordering is required, sort the slot's tasks by `ScheduleAtUnixMs` before dispatching.
+   - Take the slot's tasks with `ScheduleAtUnixMs <= now`, oldest first; later tasks of the current slot stay until due.
+   - Pop `slotId` once the slot is empty.
    - Transition each task to `InFlight` and emit to `ITaskDispatcher`.
 
 ### Handling Past Rescheduling

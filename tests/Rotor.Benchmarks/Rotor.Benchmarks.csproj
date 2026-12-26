@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rotor.Cluster.SingleNode\Rotor.Cluster.SingleNode.csproj" />
+    <ProjectReference Include="..\..\src\Rotor.Core\Rotor.Core.csproj" />
+    <ProjectReference Include="..\..\src\Rotor.Storage.FileSystem\Rotor.Storage.FileSystem.csproj" />
+    <ProjectReference Include="..\..\src\Rotor.Storage.Memory\Rotor.Storage.Memory.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+</Project>

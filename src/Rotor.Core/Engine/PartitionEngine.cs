@@ -1,0 +1,600 @@
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Rotor.Core.Dispatch;
+using Rotor.Core.Storage;
+
+namespace Rotor.Core.Engine;
+
+/// <summary>
+/// Single-writer state machine of one partition: only the run loop touches the task map, indexes and WAL buffer.
+/// </summary>
+public sealed class PartitionEngine : IAsyncDisposable
+{
+    private const int MaxWaitMs = 1000;
+
+    private readonly int _partitionId;
+    private readonly long _epoch;
+    private readonly RotorOptions _options;
+    private readonly ITaskDispatcher _dispatcher;
+    private readonly TimeProvider _time;
+    private readonly ILogger _logger;
+    private readonly IPartitionStorage? _storage;
+
+    private readonly Channel<Command> _commands;
+    private readonly Channel<TaskDispatch> _outbound = Channel.CreateUnbounded<TaskDispatch>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+    private readonly CancellationTokenSource _dispatchCancellation = new();
+
+    private readonly Dictionary<string, TaskItem> _tasks = new(StringComparer.Ordinal);
+    private readonly CarouselIndex _carousel;
+    private readonly PriorityQueue<(string TaskId, long Version), long> _leases = new();
+    private int _inFlight;
+
+    private readonly MemoryStream _walBuffer = new();
+    private int _bufferedEntries;
+    private long _firstBufferedAt;
+    private long _sequence;
+    private int _opsSinceSnapshot;
+    private long _lastSnapshotAt;
+
+    private readonly List<Command> _pendingCommands = [];
+    private readonly List<TaskDispatch> _pendingDispatches = [];
+
+    private Task _loop = Task.CompletedTask;
+    private Task _pump = Task.CompletedTask;
+    private Exception? _fault;
+    private int _disposed;
+
+    private PartitionEngine(
+        int partitionId,
+        long epoch,
+        RotorOptions options,
+        IPartitionStorage? storage,
+        ITaskDispatcher dispatcher,
+        TimeProvider time,
+        ILogger logger)
+    {
+        _partitionId = partitionId;
+        _epoch = epoch;
+        _options = options;
+        _storage = storage;
+        _dispatcher = dispatcher;
+        _time = time;
+        _logger = logger;
+        _carousel = new CarouselIndex(options.SlotGranularityMs);
+        _commands = Channel.CreateBounded<Command>(
+            new BoundedChannelOptions(options.ChannelCapacity) { SingleReader = true });
+    }
+
+    private long Now => _time.GetUtcNow().ToUnixTimeMilliseconds();
+
+    private bool CommitWindow => _options.Durability.Mode == DurabilityMode.CommitWindow;
+
+    /// <summary>Recovers the partition from storage and starts dispatching.</summary>
+    public static async Task<PartitionEngine> StartAsync(
+        int partitionId,
+        long epoch,
+        RotorOptions options,
+        IRotorStorage storage,
+        ITaskDispatcher dispatcher,
+        TimeProvider time,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+    {
+        var partitionStorage = options.Durability.Mode == DurabilityMode.None
+            ? null
+            : await storage.OpenPartitionAsync(partitionId, epoch, cancellationToken);
+        var engine = new PartitionEngine(partitionId, epoch, options, partitionStorage, dispatcher, time, logger);
+        try
+        {
+            await engine.RecoverAsync(cancellationToken);
+        }
+        catch
+        {
+            if (partitionStorage is not null)
+            {
+                await partitionStorage.DisposeAsync();
+            }
+
+            throw;
+        }
+
+        engine._lastSnapshotAt = engine.Now;
+        engine._pump = Task.Run(engine.PumpDispatchesAsync, CancellationToken.None);
+        engine._loop = Task.Run(engine.RunAsync, CancellationToken.None);
+        return engine;
+    }
+
+    /// <summary>Returns false if the task already exists.</summary>
+    public Task<bool> EnqueueAsync(
+        string taskId,
+        ReadOnlyMemory<byte> payload,
+        long scheduleAtUnixMs,
+        CancellationToken cancellationToken = default)
+    {
+        var copy = payload.ToArray();
+        return SubmitAsync(
+            () =>
+            {
+                if (_tasks.ContainsKey(taskId))
+                {
+                    return false;
+                }
+
+                Commit(WalEntryType.Enqueue, new TaskItem(taskId, copy, scheduleAtUnixMs, 1, TaskState.Scheduled, null), copy);
+                return true;
+            },
+            cancellationToken);
+    }
+
+    public Task<RescheduleResult> RescheduleAsync(
+        string taskId,
+        long expectedVersion,
+        long newScheduleAtUnixMs,
+        ReadOnlyMemory<byte>? newPayload = null,
+        CancellationToken cancellationToken = default)
+    {
+        byte[]? copy = newPayload?.ToArray();
+        return SubmitAsync(
+            () =>
+            {
+                if (!_tasks.TryGetValue(taskId, out var task))
+                {
+                    return RescheduleResult.NotFound;
+                }
+
+                if (task.Version != expectedVersion)
+                {
+                    return RescheduleResult.VersionMismatch;
+                }
+
+                if (task.State != TaskState.InFlight)
+                {
+                    return RescheduleResult.NotInFlight;
+                }
+
+                var next = new TaskItem(
+                    taskId,
+                    copy ?? task.Payload,
+                    newScheduleAtUnixMs,
+                    task.Version + 1,
+                    TaskState.Scheduled,
+                    null);
+                Commit(WalEntryType.Reschedule, next, copy is null ? null : (ReadOnlyMemory<byte>?)copy);
+                return RescheduleResult.Accepted;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Returns false if the task does not exist or is at another version.</summary>
+    public Task<bool> DeleteAsync(string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
+        SubmitAsync(
+            () =>
+            {
+                if (!_tasks.TryGetValue(taskId, out var task) || task.Version != expectedVersion)
+                {
+                    return false;
+                }
+
+                Commit(WalEntryType.Delete, task, null);
+                return true;
+            },
+            cancellationToken);
+
+    public Task<TaskItem?> GetAsync(string taskId, CancellationToken cancellationToken = default) =>
+        SubmitAsync(() => _tasks.GetValueOrDefault(taskId), cancellationToken);
+
+    public Task<PartitionStats> GetStatsAsync(CancellationToken cancellationToken = default) =>
+        SubmitAsync(() => new PartitionStats(_carousel.Count, _inFlight), cancellationToken);
+
+    /// <summary>Applies the queued commands, flushes the WAL and releases the storage.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _commands.Writer.TryComplete();
+        try
+        {
+            await _loop;
+        }
+        finally
+        {
+            await _dispatchCancellation.CancelAsync();
+            await _pump;
+            if (_storage is not null)
+            {
+                await _storage.DisposeAsync();
+            }
+
+            _dispatchCancellation.Dispose();
+        }
+
+        if (_fault is not null)
+        {
+            throw new PartitionFaultedException(_partitionId, _fault);
+        }
+    }
+
+    private async Task<T> SubmitAsync<T>(Func<T> apply, CancellationToken cancellationToken)
+    {
+        var command = new Command<T>(apply);
+        try
+        {
+            await _commands.Writer.WriteAsync(command, cancellationToken);
+        }
+        catch (ChannelClosedException)
+        {
+            throw _fault is null
+                ? new ObjectDisposedException(nameof(PartitionEngine))
+                : new PartitionFaultedException(_partitionId, _fault);
+        }
+
+        return await command.Task.WaitAsync(cancellationToken);
+    }
+
+    private async Task RecoverAsync(CancellationToken cancellationToken)
+    {
+        if (_storage is null)
+        {
+            return;
+        }
+
+        if (await _storage.ReadSnapshotAsync(cancellationToken) is { } data)
+        {
+            var snapshot = SnapshotCodec.Decode(data);
+            _sequence = snapshot.LastAppliedSequence;
+            foreach (var task in snapshot.Tasks)
+            {
+                Apply(task.TaskId, task);
+            }
+        }
+
+        await foreach (var segment in _storage.ReadWalAsync(cancellationToken))
+        {
+            foreach (var entry in WalCodec.Read(segment))
+            {
+                if (entry.Sequence <= _sequence)
+                {
+                    continue;
+                }
+
+                if (entry.Sequence != _sequence + 1)
+                {
+                    throw new InvalidDataException(
+                        $"Partition {_partitionId} WAL has a gap between sequence {_sequence} and {entry.Sequence}.");
+                }
+
+                Replay(entry);
+                _sequence = entry.Sequence;
+                _opsSinceSnapshot++;
+            }
+        }
+    }
+
+    private void Replay(WalEntry entry)
+    {
+        if (entry.Type == WalEntryType.Delete)
+        {
+            Apply(entry.TaskId, null);
+            return;
+        }
+
+        var payload = entry.Payload
+            ?? (_tasks.TryGetValue(entry.TaskId, out var current)
+                ? current.Payload
+                : throw new InvalidDataException($"WAL refers to unknown task '{entry.TaskId}'."));
+        var state = entry.Type == WalEntryType.Dispatch ? TaskState.InFlight : TaskState.Scheduled;
+        Apply(
+            entry.TaskId,
+            new TaskItem(entry.TaskId, payload, entry.ScheduleAtUnixMs, entry.Version, state, entry.LeaseExpiresAtUnixMs));
+    }
+
+    /// <summary>Replaces a task (null removes it) and keeps the indexes in step.</summary>
+    private void Apply(string taskId, TaskItem? next)
+    {
+        if (_tasks.TryGetValue(taskId, out var previous))
+        {
+            if (previous.State == TaskState.InFlight)
+            {
+                _inFlight--;
+            }
+            else
+            {
+                _carousel.Remove(taskId, previous.ScheduleAtUnixMs);
+            }
+        }
+
+        if (next is null)
+        {
+            _tasks.Remove(taskId);
+            return;
+        }
+
+        _tasks[taskId] = next;
+        if (next.State == TaskState.InFlight)
+        {
+            _inFlight++;
+            _leases.Enqueue((taskId, next.Version), next.LeaseExpiresAtUnixMs!.Value);
+        }
+        else
+        {
+            _carousel.Add(taskId, next.ScheduleAtUnixMs);
+        }
+    }
+
+    private void Commit(WalEntryType type, TaskItem task, ReadOnlyMemory<byte>? payload)
+    {
+        Apply(task.TaskId, type == WalEntryType.Delete ? null : task);
+        if (_storage is null)
+        {
+            return;
+        }
+
+        if (_bufferedEntries++ == 0)
+        {
+            _firstBufferedAt = Now;
+        }
+
+        _opsSinceSnapshot++;
+        WalCodec.Write(
+            _walBuffer,
+            new WalEntry(++_sequence, _epoch, type, task.TaskId, task.Version, task.ScheduleAtUnixMs, task.LeaseExpiresAtUnixMs, payload));
+    }
+
+    private async Task RunAsync()
+    {
+        var reader = _commands.Reader;
+        Task<bool>? incoming = null;
+        try
+        {
+            while (true)
+            {
+                var drained = 0;
+                while (drained < _options.Durability.MaxBatchSize && reader.TryRead(out var command))
+                {
+                    _pendingCommands.Add(command);
+                    command.Apply();
+                    drained++;
+                }
+
+                var stopping = reader.Completion.IsCompleted;
+                var moreDue = false;
+                if (!stopping)
+                {
+                    ExpireLeases();
+                    moreDue = DispatchDue();
+                }
+
+                // Outside CommitWindow nothing is released before the WAL is durable.
+                if (!CommitWindow)
+                {
+                    await FlushAsync();
+                }
+
+                Release();
+
+                if (CommitWindow && (stopping
+                    || _bufferedEntries >= _options.Durability.MaxBatchSize
+                    || (_bufferedEntries > 0 && Now - _firstBufferedAt >= _options.Durability.FlushIntervalMs)))
+                {
+                    await FlushAsync();
+                }
+
+                if (stopping)
+                {
+                    break;
+                }
+
+                await SnapshotIfNeededAsync();
+
+                if (moreDue || reader.TryPeek(out _))
+                {
+                    continue;
+                }
+
+                incoming ??= reader.WaitToReadAsync().AsTask();
+                if (incoming.IsCompleted)
+                {
+                    incoming = null;
+                    continue;
+                }
+
+                using var delayCancellation = new CancellationTokenSource();
+                var delay = Task.Delay(TimeSpan.FromMilliseconds(NextWakeDelayMs()), _time, delayCancellation.Token);
+                if (await Task.WhenAny(incoming, delay) == incoming)
+                {
+                    incoming = null;
+                }
+
+                await delayCancellation.CancelAsync();
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.LogCritical(exception, "Partition {PartitionId} faulted", _partitionId);
+            _fault = exception;
+            _commands.Writer.TryComplete();
+            var failure = new PartitionFaultedException(_partitionId, exception);
+            _pendingCommands.ForEach(command => command.Fail(failure));
+            while (reader.TryRead(out var command))
+            {
+                command.Fail(failure);
+            }
+        }
+        finally
+        {
+            _outbound.Writer.TryComplete();
+        }
+    }
+
+    private void ExpireLeases()
+    {
+        var now = Now;
+        var budget = _options.Durability.MaxBatchSize;
+        while (budget > 0 && _leases.TryPeek(out var lease, out var expiresAt) && expiresAt <= now)
+        {
+            _leases.Dequeue();
+            if (!_tasks.TryGetValue(lease.TaskId, out var task)
+                || task.State != TaskState.InFlight
+                || task.Version != lease.Version
+                || task.LeaseExpiresAtUnixMs > now)
+            {
+                continue;
+            }
+
+            var next = task with
+            {
+                ScheduleAtUnixMs = now,
+                Version = task.Version + 1,
+                State = TaskState.Scheduled,
+                LeaseExpiresAtUnixMs = null
+            };
+            Commit(WalEntryType.RequeueExpired, next, null);
+            budget--;
+        }
+    }
+
+    /// <summary>Returns true if due tasks remain that can be dispatched right away.</summary>
+    private bool DispatchDue()
+    {
+        var now = Now;
+        var budget = _options.Durability.MaxBatchSize;
+        while (budget > 0 && _inFlight < _options.MaxInFlightPerPartition && _carousel.TryTakeDue(now, out var taskId))
+        {
+            var task = _tasks[taskId] with
+            {
+                State = TaskState.InFlight,
+                LeaseExpiresAtUnixMs = now + _options.DefaultLeaseDurationMs
+            };
+            Commit(WalEntryType.Dispatch, task, null);
+            _pendingDispatches.Add(new TaskDispatch(
+                taskId, task.Payload, task.ScheduleAtUnixMs, task.Version, task.LeaseExpiresAtUnixMs.Value));
+            budget--;
+        }
+
+        return _inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt <= now;
+    }
+
+    private void Release()
+    {
+        foreach (var dispatch in _pendingDispatches)
+        {
+            _outbound.Writer.TryWrite(dispatch);
+        }
+
+        _pendingDispatches.Clear();
+        _pendingCommands.ForEach(static command => command.Complete());
+        _pendingCommands.Clear();
+    }
+
+    private async ValueTask FlushAsync()
+    {
+        if (_bufferedEntries == 0)
+        {
+            return;
+        }
+
+        await _storage!.AppendWalAsync(_walBuffer.GetBuffer().AsMemory(0, (int)_walBuffer.Length), CancellationToken.None);
+        _walBuffer.SetLength(0);
+        _bufferedEntries = 0;
+    }
+
+    private async ValueTask SnapshotIfNeededAsync()
+    {
+        if (_storage is null || _opsSinceSnapshot == 0)
+        {
+            return;
+        }
+
+        var now = Now;
+        if (_opsSinceSnapshot < _options.SnapshotIntervalOps
+            && now - _lastSnapshotAt < _options.SnapshotIntervalSeconds * 1000L)
+        {
+            return;
+        }
+
+        await FlushAsync();
+        await _storage.WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _tasks.Values), CancellationToken.None);
+        _opsSinceSnapshot = 0;
+        _lastSnapshotAt = now;
+    }
+
+    private long NextWakeDelayMs()
+    {
+        var now = Now;
+        var wakeAt = now + MaxWaitMs;
+        if (_inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt is { } due)
+        {
+            wakeAt = Math.Min(wakeAt, due);
+        }
+
+        if (_leases.TryPeek(out _, out var expiresAt))
+        {
+            wakeAt = Math.Min(wakeAt, expiresAt);
+        }
+
+        if (_bufferedEntries > 0)
+        {
+            wakeAt = Math.Min(wakeAt, _firstBufferedAt + _options.Durability.FlushIntervalMs);
+        }
+
+        return Math.Max(1, wakeAt - now);
+    }
+
+    private async Task PumpDispatchesAsync()
+    {
+        var reader = _outbound.Reader;
+        var token = _dispatchCancellation.Token;
+        try
+        {
+            while (await reader.WaitToReadAsync(token))
+            {
+                var batch = new List<TaskDispatch>();
+                while (batch.Count < _options.Durability.MaxBatchSize && reader.TryRead(out var dispatch))
+                {
+                    batch.Add(dispatch);
+                }
+
+                try
+                {
+                    await _dispatcher.DispatchAsync(batch, token);
+                }
+                catch (Exception exception) when (!token.IsCancellationRequested)
+                {
+                    _logger.LogError(
+                        exception,
+                        "Partition {PartitionId} failed to dispatch {Count} tasks; they return when their lease expires",
+                        _partitionId,
+                        batch.Count);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private abstract class Command
+    {
+        public abstract void Apply();
+        public abstract void Complete();
+        public abstract void Fail(Exception exception);
+    }
+
+    private sealed class Command<T>(Func<T> apply) : Command
+    {
+        private readonly TaskCompletionSource<T> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private T _result = default!;
+
+        public Task<T> Task => _completion.Task;
+
+        public override void Apply() => _result = apply();
+
+        public override void Complete() => _completion.TrySetResult(_result);
+
+        public override void Fail(Exception exception) => _completion.TrySetException(exception);
+    }
+}
