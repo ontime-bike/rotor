@@ -149,7 +149,7 @@ public sealed class RotorGrpcService(
         }
     }
 
-    private static async Task WriteAsync(
+    private async Task WriteAsync(
         ConsumerSession session,
         SemaphoreSlim pendingAcks,
         IServerStreamWriter<ConsumeResponse> responseStream,
@@ -168,13 +168,21 @@ public sealed class RotorGrpcService(
                 {
                     if (item.Task is { } task)
                     {
-                        response.Tasks.Add(task);
-                        bytes += task.CalculateSize();
+                        if (dispatcher.TryStartSending(session, task))
+                        {
+                            response.Tasks.Add(task);
+                            bytes += task.CalculateSize();
+                        }
                     }
                     else
                     {
                         response.Results.Add(item.Result);
                     }
+                }
+
+                if (response.Tasks.Count + response.Results.Count == 0)
+                {
+                    continue;
                 }
 
                 await responseStream.WriteAsync(response, closing.Token);

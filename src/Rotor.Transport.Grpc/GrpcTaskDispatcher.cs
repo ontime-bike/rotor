@@ -94,6 +94,31 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher
         }
     }
 
+    /// <summary>
+    /// Called before a queued task is written. Returns false for an expired attempt, which must not be sent.
+    /// </summary>
+    internal bool TryStartSending(ConsumerSession session, V1.TaskDelivery task)
+    {
+        lock (_gate)
+        {
+            var key = (task.TaskId, task.Version);
+            if (task.LeaseExpiresAtUnixMs > _time.GetUtcNow().ToUnixTimeMilliseconds()
+                && session.Outstanding.Contains(key))
+            {
+                // Only from here on can the lease's expiry free the capacity.
+                session.Expiries.Enqueue(key, task.LeaseExpiresAtUnixMs);
+                return true;
+            }
+
+            if (session.Outstanding.Remove(key))
+            {
+                Signal();
+            }
+
+            return false;
+        }
+    }
+
     private bool TrySend(TaskDispatch dispatch, long now)
     {
         for (var i = 0; i < _sessions.Count; i++)
@@ -104,9 +129,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher
                 continue;
             }
 
-            var key = (dispatch.TaskId, dispatch.Version);
-            session.Outstanding.Add(key);
-            session.Expiries.Enqueue(key, dispatch.LeaseExpiresAtUnixMs);
+            session.Outstanding.Add((dispatch.TaskId, dispatch.Version));
             session.Responses.Writer.TryWrite(new Outbound(
                 new V1.TaskDelivery
                 {
