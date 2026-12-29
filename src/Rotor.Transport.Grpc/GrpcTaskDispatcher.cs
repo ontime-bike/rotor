@@ -169,8 +169,7 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
 
     public PriorityQueue<(string TaskId, long Version), long> Expiries { get; } = new();
 
-    public Channel<Outbound> Responses { get; } =
-        Channel.CreateUnbounded<Outbound>(new UnboundedChannelOptions { SingleReader = true });
+    public Channel<Outbound> Responses { get; } = Channel.CreateUnbounded<Outbound>();
 
     public bool HasCapacity(long now)
     {

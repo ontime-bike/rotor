@@ -35,6 +35,27 @@ public sealed class ResponseWriterTests
         Assert.Equal("last", await stream.Responses.NextTaskIdAsync());
     }
 
+    [Fact]
+    public async Task ResponsesStayBelowTheGrpcMessageLimit()
+    {
+        await using var stream = new SlowConsumerStream(maxInFlight: 100);
+        await stream.DispatchAsync("first");
+        await stream.Responses.Writing;
+        int[] sizes = [500_000, 3_800_000, 900_000, 900_000, 900_000];
+        for (var i = 0; i < sizes.Length; i++)
+        {
+            await stream.DispatchAsync($"{i}", sizes[i]);
+        }
+
+        stream.Responses.Open();
+        for (var i = 0; i <= sizes.Length; i++)
+        {
+            await stream.Responses.NextTaskIdAsync();
+        }
+
+        Assert.All(stream.Responses.Written, response => Assert.True(response.CalculateSize() < 4 * 1024 * 1024));
+    }
+
     private sealed class SlowConsumerStream : IAsyncDisposable
     {
         private readonly GrpcTaskDispatcher _dispatcher;

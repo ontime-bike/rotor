@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -14,7 +15,8 @@ public sealed class RotorGrpcService(
 {
     private const int MaxPendingAcks = 1000;
     private const int MaxResponseItems = 500;
-    private const int MaxResponseBytes = 1024 * 1024;
+    // Well below the 4 MiB that gRPC clients accept by default.
+    private const int MaxResponseBytes = 2 * 1024 * 1024;
 
     public override async Task<EnqueueResponse> Enqueue(
         EnqueueRequest request, ServerCallContext context)
@@ -163,20 +165,28 @@ public sealed class RotorGrpcService(
                 var response = new ConsumeResponse();
                 var bytes = 0;
                 while (response.Tasks.Count + response.Results.Count < MaxResponseItems
-                    && bytes < MaxResponseBytes
-                    && reader.TryRead(out var item))
+                    && reader.TryPeek(out var item))
                 {
+                    // A field tag, then the length-prefixed message. An item over the limit is sent alone.
+                    var size = 1 + CodedOutputStream.ComputeMessageSize((IMessage?)item.Task ?? item.Result!);
+                    if (bytes > 0 && bytes + size > MaxResponseBytes)
+                    {
+                        break;
+                    }
+
+                    reader.TryRead(out _);
                     if (item.Task is { } task)
                     {
                         if (dispatcher.TryStartSending(session, task))
                         {
                             response.Tasks.Add(task);
-                            bytes += task.CalculateSize();
+                            bytes += size;
                         }
                     }
                     else
                     {
                         response.Results.Add(item.Result);
+                        bytes += size;
                     }
                 }
 
