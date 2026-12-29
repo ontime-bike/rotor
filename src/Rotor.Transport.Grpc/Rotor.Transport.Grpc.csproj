@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
+    <Protobuf Include="Protos\rotor.proto" GrpcServices="Both" />
+    <ProjectReference Include="..\Rotor.Core\Rotor.Core.csproj" />
+  </ItemGroup>
+
+</Project>

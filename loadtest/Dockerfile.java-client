@@ -1,0 +1,10 @@
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /repo
+COPY src/Rotor.Transport.Grpc/Protos/ src/Rotor.Transport.Grpc/Protos/
+COPY loadtest/java-client/ loadtest/java-client/
+RUN mvn -B -q -f loadtest/java-client/pom.xml package
+
+FROM eclipse-temurin:17-jre
+COPY --from=build /repo/loadtest/java-client/target/rotor-loadtest.jar /app/rotor-loadtest.jar
+USER nobody
+ENTRYPOINT ["java", "-jar", "/app/rotor-loadtest.jar"]

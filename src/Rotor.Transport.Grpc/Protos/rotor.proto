@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package rotor.v1;
+
+option csharp_namespace = "Rotor.Transport.Grpc.V1";
+option java_multiple_files = true;
+option java_package = "io.rotor.v1";
+
+service Rotor {
+  // Creates tasks. A task whose ID already exists is left untouched.
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
+
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+
+  // The client first sends Subscribe, then acknowledges the tasks it receives.
+  // Delivery is at least once: a task not acknowledged within its lease is sent again with a higher version.
+  rpc Consume(stream ConsumeRequest) returns (stream ConsumeResponse);
+}
+
+message NewTask {
+  string task_id = 1;
+  bytes payload = 2;
+  int64 schedule_at_unix_ms = 3;
+}
+
+message EnqueueRequest {
+  repeated NewTask tasks = 1;
+}
+
+message EnqueueResponse {
+  // One entry per task, in request order; false if the ID already existed.
+  repeated bool created = 1;
+}
+
+message DeleteRequest {
+  string task_id = 1;
+  int64 version = 2;
+}
+
+message DeleteResponse {
+  bool deleted = 1;
+}
+
+message ConsumeRequest {
+  oneof message {
+    Subscribe subscribe = 1;
+    AckBatch acks = 2;
+  }
+}
+
+message Subscribe {
+  // Name of the consuming application, used as a metric label. Keep the set of names small.
+  string consumer = 1;
+  // Unacknowledged tasks the server may have outstanding on this stream.
+  int32 max_in_flight = 2;
+}
+
+message AckBatch {
+  repeated Ack acks = 1;
+}
+
+message Ack {
+  string task_id = 1;
+  int64 version = 2;
+  oneof outcome {
+    Reschedule reschedule = 3;
+    // Removes the task.
+    Complete complete = 4;
+  }
+}
+
+message Reschedule {
+  int64 schedule_at_unix_ms = 1;
+  // Keeps the current payload when absent.
+  optional bytes payload = 2;
+}
+
+message Complete {}
+
+message ConsumeResponse {
+  repeated TaskDelivery tasks = 1;
+  repeated AckResult results = 2;
+}
+
+message TaskDelivery {
+  string task_id = 1;
+  bytes payload = 2;
+  int64 schedule_at_unix_ms = 3;
+  int64 version = 4;
+  int64 lease_expires_at_unix_ms = 5;
+}
+
+enum AckStatus {
+  ACK_STATUS_UNSPECIFIED = 0;
+  ACK_STATUS_ACCEPTED = 1;
+  ACK_STATUS_NOT_FOUND = 2;
+  ACK_STATUS_VERSION_MISMATCH = 3;
+  ACK_STATUS_NOT_IN_FLIGHT = 4;
+  ACK_STATUS_INVALID = 5;
+  // The outcome is unknown, for example because the partition faulted.
+  ACK_STATUS_ERROR = 6;
+}
+
+message AckResult {
+  string task_id = 1;
+  int64 version = 2;
+  AckStatus status = 3;
+}

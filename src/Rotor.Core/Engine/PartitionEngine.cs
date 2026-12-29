@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Rotor.Core.Dispatch;
@@ -45,6 +46,18 @@ public sealed class PartitionEngine : IAsyncDisposable
     private Task _pump = Task.CompletedTask;
     private Exception? _fault;
     private int _disposed;
+
+    private volatile int _scheduledGauge;
+    private volatile int _inFlightGauge;
+
+    internal int PartitionId => _partitionId;
+
+    internal int ScheduledCount => _scheduledGauge;
+
+    internal int InFlightCount => _inFlightGauge;
+
+    /// <summary>True once a storage or internal failure has stopped the partition.</summary>
+    public bool IsFaulted => _fault is not null;
 
     private PartitionEngine(
         int partitionId,
@@ -103,6 +116,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         engine._lastSnapshotAt = engine.Now;
         engine._pump = Task.Run(engine.PumpDispatchesAsync, CancellationToken.None);
         engine._loop = Task.Run(engine.RunAsync, CancellationToken.None);
+        RotorMetrics.Partitions.TryAdd(engine, 0);
         return engine;
     }
 
@@ -124,6 +138,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 var task = new TaskItem(taskId, copy, scheduleAtUnixMs, _deletedVersion + 1, TaskState.Scheduled, null);
                 Commit(WalEntryType.Enqueue, task, copy);
+                RotorMetrics.Enqueued.Add(1);
                 return true;
             },
             cancellationToken);
@@ -142,17 +157,17 @@ public sealed class PartitionEngine : IAsyncDisposable
             {
                 if (!_tasks.TryGetValue(taskId, out var task))
                 {
-                    return RescheduleResult.NotFound;
+                    return Rejected(RescheduleResult.NotFound);
                 }
 
                 if (task.Version != expectedVersion)
                 {
-                    return RescheduleResult.VersionMismatch;
+                    return Rejected(RescheduleResult.VersionMismatch);
                 }
 
                 if (task.State != TaskState.InFlight)
                 {
-                    return RescheduleResult.NotInFlight;
+                    return Rejected(RescheduleResult.NotInFlight);
                 }
 
                 var next = new TaskItem(
@@ -163,9 +178,16 @@ public sealed class PartitionEngine : IAsyncDisposable
                     TaskState.Scheduled,
                     null);
                 Commit(WalEntryType.Reschedule, next, copy is null ? null : (ReadOnlyMemory<byte>?)copy);
+                RotorMetrics.Rescheduled.Add(1, new KeyValuePair<string, object?>("in_past", newScheduleAtUnixMs < Now));
                 return RescheduleResult.Accepted;
             },
             cancellationToken);
+    }
+
+    private static RescheduleResult Rejected(RescheduleResult result)
+    {
+        RotorMetrics.RescheduleRejected.Add(1, new KeyValuePair<string, object?>("reason", result.ToString()));
+        return result;
     }
 
     /// <summary>Returns false if the task does not exist or is at another version.</summary>
@@ -198,6 +220,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
 
         _commands.Writer.TryComplete();
+        RotorMetrics.Partitions.TryRemove(this, out _);
         try
         {
             await _loop;
@@ -380,6 +403,8 @@ public sealed class PartitionEngine : IAsyncDisposable
                 }
 
                 Release();
+                _scheduledGauge = _carousel.Count;
+                _inFlightGauge = _inFlight;
 
                 if (CommitWindow && (stopping
                     || _bufferedEntries >= _options.Durability.MaxBatchSize
@@ -458,6 +483,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                 LeaseExpiresAtUnixMs = null
             };
             Commit(WalEntryType.RequeueExpired, next, null);
+            RotorMetrics.LeaseExpired.Add(1);
             budget--;
         }
     }
@@ -475,6 +501,8 @@ public sealed class PartitionEngine : IAsyncDisposable
                 LeaseExpiresAtUnixMs = now + _options.DefaultLeaseDurationMs
             };
             Commit(WalEntryType.Dispatch, task, null);
+            RotorMetrics.Dispatched.Add(1);
+            RotorMetrics.DispatchLag.Record(now - task.ScheduleAtUnixMs);
             _pendingDispatches.Add(new TaskDispatch(
                 taskId, task.Payload, task.ScheduleAtUnixMs, task.Version, task.LeaseExpiresAtUnixMs.Value));
             budget--;
@@ -502,7 +530,10 @@ public sealed class PartitionEngine : IAsyncDisposable
             return;
         }
 
+        var started = Stopwatch.GetTimestamp();
         await _storage!.AppendWalAsync(_walBuffer.GetBuffer().AsMemory(0, (int)_walBuffer.Length), CancellationToken.None);
+        RotorMetrics.WalFlushDuration.Record(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        RotorMetrics.WalBatchSize.Record(_bufferedEntries);
         _walBuffer.SetLength(0);
         _bufferedEntries = 0;
     }

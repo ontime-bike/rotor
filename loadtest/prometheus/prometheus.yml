@@ -1,0 +1,3 @@
+# Rotor pushes its metrics to the OTLP receiver; nothing needs scraping.
+global:
+  evaluation_interval: 5s
