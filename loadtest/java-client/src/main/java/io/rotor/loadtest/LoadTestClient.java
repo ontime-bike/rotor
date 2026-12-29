@@ -1,6 +1,7 @@
 package io.rotor.loadtest;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.stub.StreamObserver;
@@ -68,15 +69,25 @@ public final class LoadTestClient {
 
     private void seed(RotorGrpc.RotorBlockingStub stub) {
         ByteString payload = ByteString.copyFrom(new byte[payloadBytes]);
-        for (int start = 0; start < taskCount; start += 500) {
-            EnqueueRequest.Builder request = EnqueueRequest.newBuilder();
-            for (int i = start; i < Math.min(start + 500, taskCount); i++) {
-                request.addTasks(NewTask.newBuilder()
-                        .setTaskId(name + "-" + i)
-                        .setPayload(payload)
-                        .setScheduleAtUnixMs(
-                                System.currentTimeMillis() + ThreadLocalRandom.current().nextInt(maxDelayMs + 1)));
+        EnqueueRequest.Builder request = EnqueueRequest.newBuilder();
+        int bytes = 0;
+        for (int i = 0; i < taskCount; i++) {
+            NewTask task = NewTask.newBuilder()
+                    .setTaskId(name + "-" + i)
+                    .setPayload(payload)
+                    .setScheduleAtUnixMs(
+                            System.currentTimeMillis() + ThreadLocalRandom.current().nextInt(maxDelayMs + 1))
+                    .build();
+            int size = CodedOutputStream.computeMessageSize(1, task);
+            if (request.getTasksCount() == 500 || (bytes > 0 && bytes + size > 2 * 1024 * 1024)) {
+                stub.withDeadlineAfter(30, TimeUnit.SECONDS).enqueue(request.build());
+                request.clear();
+                bytes = 0;
             }
+            request.addTasks(task);
+            bytes += size;
+        }
+        if (request.getTasksCount() > 0) {
             stub.withDeadlineAfter(30, TimeUnit.SECONDS).enqueue(request.build());
         }
         System.out.println("Seeded " + taskCount + " tasks.");

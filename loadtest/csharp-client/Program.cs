@@ -61,19 +61,30 @@ await reporting;
 async Task SeedAsync()
 {
     var payload = ByteString.CopyFrom(new byte[payloadBytes]);
-    for (var start = 0; start < taskCount; start += 500)
+    var request = new EnqueueRequest();
+    var bytes = 0;
+    for (var i = 0; i < taskCount; i++)
     {
-        var request = new EnqueueRequest();
-        for (var i = start; i < Math.Min(start + 500, taskCount); i++)
+        var task = new NewTask
         {
-            request.Tasks.Add(new NewTask
-            {
-                TaskId = $"{name}-{i}",
-                Payload = payload,
-                ScheduleAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Random.Shared.Next(0, maxDelayMs + 1)
-            });
+            TaskId = $"{name}-{i}",
+            Payload = payload,
+            ScheduleAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Random.Shared.Next(0, maxDelayMs + 1)
+        };
+        var size = 1 + CodedOutputStream.ComputeMessageSize(task);
+        if (request.Tasks.Count == 500 || (bytes > 0 && bytes + size > 2 * 1024 * 1024))
+        {
+            await client.EnqueueAsync(request, cancellationToken: stop.Token);
+            request = new EnqueueRequest();
+            bytes = 0;
         }
 
+        request.Tasks.Add(task);
+        bytes += size;
+    }
+
+    if (request.Tasks.Count > 0)
+    {
         await client.EnqueueAsync(request, cancellationToken: stop.Token);
     }
 
