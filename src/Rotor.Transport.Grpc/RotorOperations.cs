@@ -1,4 +1,5 @@
 using Rotor.Core;
+using Rotor.Core.Cluster;
 using Rotor.Transport.Grpc.V1;
 
 namespace Rotor.Transport.Grpc;
@@ -12,6 +13,19 @@ internal static class RotorOperations
             task.Payload.Memory,
             DateTimeOffset.FromUnixTimeMilliseconds(task.ScheduleAtUnixMs),
             cancellationToken);
+
+    /// <summary>Null if the task was not applied because this node does not own its partition.</summary>
+    public static async Task<bool?> TryEnqueueAsync(RotorNode node, NewTask task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await EnqueueAsync(node, task, cancellationToken);
+        }
+        catch (PartitionNotOwnedException)
+        {
+            return null;
+        }
+    }
 
     public static async Task<AckStatus> AcknowledgeAsync(RotorNode node, Ack ack)
     {

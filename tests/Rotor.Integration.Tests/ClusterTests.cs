@@ -2,6 +2,7 @@ using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Rotor.Cluster.Distributed;
 using Rotor.Core;
+using Rotor.Core.Cluster;
 using Rotor.Core.Storage;
 using Rotor.Transport.Grpc.V1;
 
@@ -156,6 +157,52 @@ public sealed class ClusterTests
 
         gate.SetResult();
         await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABatchInterruptedByAHandoffStillReportsEveryTaskItCreated(bool forwarded)
+    {
+        var storage = new GatedStorage(_storage);
+        await using var a = await StartNodeAsync("a");
+        await using var b = await StartNodeAsync(
+            "b",
+            storage: storage,
+            settings:
+            [
+                "--Rotor:ChannelCapacity=1",
+                "--Rotor:Durability:Mode=Immediate",
+                "--Rotor:Durability:MaxBatchSize=1"
+            ]);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == 2 && b.Node.OwnedPartitions.Count == 2);
+        var partition = b.Node.OwnedPartitions[0];
+        var ids = Enumerable.Range(0, 1000).Select(i => $"task-{i}")
+            .Where(id => b.Node.PartitionFor(id) == partition).Take(20).ToArray();
+        var gate = new TaskCompletionSource();
+        storage.AppendGate = gate;
+
+        var response = (forwarded ? a : b).Client.EnqueueAsync(new EnqueueRequest
+        {
+            Tasks =
+            {
+                ids.Select(id => new NewTask
+                {
+                    TaskId = id,
+                    ScheduleAtUnixMs = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds()
+                })
+            }
+        });
+        await storage.AppendHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(200);
+
+        // Some tasks are in the closing partition's queue and the rest are still waiting to get in.
+        var closing = b.Node.ClosePartitionAsync(partition);
+        gate.SetResult();
+        await closing;
+        await b.Node.OpenPartitionAsync(new PartitionAssignment(partition, 2), default);
+
+        Assert.Equal(Enumerable.Repeat(true, ids.Length), (await response).Created);
     }
 
     [AzuriteFact]

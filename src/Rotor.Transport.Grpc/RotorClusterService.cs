@@ -1,6 +1,7 @@
 using Grpc.Core;
 using Rotor.Core;
 using Rotor.Core.Cluster;
+using Rotor.Transport.Grpc.Cluster.V1;
 using Rotor.Transport.Grpc.V1;
 
 namespace Rotor.Transport.Grpc;
@@ -8,15 +9,23 @@ namespace Rotor.Transport.Grpc;
 /// <summary>Serves the requests other nodes forward to this one.</summary>
 public sealed class RotorClusterService(Func<RotorNode> node) : Cluster.V1.RotorCluster.RotorClusterBase
 {
-    public override Task<EnqueueResponse> Enqueue(EnqueueRequest request, ServerCallContext context) =>
-        OwnedAsync(async () => new EnqueueResponse
+    public override async Task<ClusterEnqueueResponse> Enqueue(EnqueueRequest request, ServerCallContext context)
+    {
+        var created = await Task.WhenAll(request.Tasks.Select(
+            t => RotorOperations.TryEnqueueAsync(node(), t, context.CancellationToken)));
+        return new ClusterEnqueueResponse
         {
-            Created =
+            Outcomes =
             {
-                await Task.WhenAll(request.Tasks.Select(
-                    t => RotorOperations.EnqueueAsync(node(), t, context.CancellationToken)))
+                created.Select(c => c switch
+                {
+                    true => EnqueueOutcome.Created,
+                    false => EnqueueOutcome.Exists,
+                    null => EnqueueOutcome.NotApplied
+                })
             }
-        });
+        };
+    }
 
     public override Task<DeleteResponse> Delete(DeleteRequest request, ServerCallContext context) =>
         OwnedAsync(async () => new DeleteResponse

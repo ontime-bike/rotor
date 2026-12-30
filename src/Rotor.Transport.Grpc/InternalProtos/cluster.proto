@@ -11,8 +11,20 @@ option java_package = "io.rotor.cluster.v1";
 // A node that does not own the partition answers FAILED_PRECONDITION without applying anything.
 service RotorCluster {
   // Every task must belong to the same partition.
-  rpc Enqueue(rotor.v1.EnqueueRequest) returns (rotor.v1.EnqueueResponse);
+  rpc Enqueue(rotor.v1.EnqueueRequest) returns (ClusterEnqueueResponse);
   rpc Delete(rotor.v1.DeleteRequest) returns (rotor.v1.DeleteResponse);
   rpc Acknowledge(rotor.v1.Ack) returns (rotor.v1.AckResult);
   rpc Renew(rotor.v1.TaskRef) returns (rotor.v1.HeartbeatResult);
+}
+
+enum EnqueueOutcome {
+  // The partition closed first; the task can safely be sent again.
+  ENQUEUE_OUTCOME_NOT_APPLIED = 0;
+  ENQUEUE_OUTCOME_CREATED = 1;
+  ENQUEUE_OUTCOME_EXISTS = 2;
+}
+
+message ClusterEnqueueResponse {
+  // In the order of the request.
+  repeated EnqueueOutcome outcomes = 1;
 }

@@ -2,9 +2,14 @@ using Rotor.Core.Storage;
 
 namespace Rotor.Integration.Tests;
 
-/// <summary>Holds back partition closes until released.</summary>
+/// <summary>Holds back WAL appends or partition closes until released.</summary>
 internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
 {
+    public TaskCompletionSource? AppendGate { get; set; }
+
+    /// <summary>Completes when an append is first held back.</summary>
+    public TaskCompletionSource AppendHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public TaskCompletionSource? CloseGate { get; set; }
 
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
@@ -22,8 +27,16 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
         public IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(CancellationToken cancellationToken) =>
             inner.ReadWalAsync(cancellationToken);
 
-        public ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken) =>
-            inner.AppendWalAsync(batch, cancellationToken);
+        public async ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken)
+        {
+            if (storage.AppendGate is { } gate)
+            {
+                storage.AppendHeld.TrySetResult();
+                await gate.Task;
+            }
+
+            await inner.AppendWalAsync(batch, cancellationToken);
+        }
 
         public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken) =>
             inner.WriteSnapshotAsync(snapshot, cancellationToken);

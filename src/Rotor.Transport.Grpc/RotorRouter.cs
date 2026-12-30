@@ -4,6 +4,7 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Rotor.Core;
 using Rotor.Core.Cluster;
+using Rotor.Transport.Grpc.Cluster.V1;
 using Rotor.Transport.Grpc.V1;
 using ClusterClient = Rotor.Transport.Grpc.Cluster.V1.RotorCluster.RotorClusterClient;
 
@@ -26,21 +27,33 @@ public sealed class RotorRouter(Func<RotorNode> node, IPartitionLocator? locator
         var partitions = Enumerable.Range(0, tasks.Count).GroupBy(i => node().PartitionFor(tasks[i].TaskId));
         await Task.WhenAll(partitions.Select(async group =>
         {
-            var indexes = group.ToArray();
-            var results = await RouteAsync(
+            var pending = group.ToList();
+
+            // Keeps what was applied, so that a retry sends only the rest.
+            bool Record(IReadOnlyList<bool?> results)
+            {
+                for (var i = 0; i < results.Count; i++)
+                {
+                    created[pending[i]] = results[i] == true;
+                }
+
+                pending = pending.Where((_, i) => results[i] is null).ToList();
+                return pending.Count == 0 ? true : throw new PartitionNotOwnedException(group.Key);
+            }
+
+            await RouteAsync(
                 group.Key,
-                () => Task.WhenAll(indexes.Select(i => RotorOperations.EnqueueAsync(node(), tasks[i], cancellationToken))),
+                async () => Record(await Task.WhenAll(
+                    pending.Select(i => RotorOperations.TryEnqueueAsync(node(), tasks[i], cancellationToken)))),
                 async client =>
                 {
-                    var request = new EnqueueRequest { Tasks = { indexes.Select(i => tasks[i]) } };
+                    var request = new EnqueueRequest { Tasks = { pending.Select(i => tasks[i]) } };
                     var response = await client.EnqueueAsync(request, Options(cancellationToken));
-                    return response.Created.ToArray();
+                    return Record(response.Outcomes
+                        .Select(o => o == EnqueueOutcome.NotApplied ? (bool?)null : o == EnqueueOutcome.Created)
+                        .ToArray());
                 },
                 cancellationToken);
-            for (var i = 0; i < indexes.Length; i++)
-            {
-                created[indexes[i]] = results[i];
-            }
         }));
         return created;
     }
