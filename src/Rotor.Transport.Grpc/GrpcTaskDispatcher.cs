@@ -33,9 +33,13 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             {
                 lock (_gate)
                 {
-                    foreach (var lane in _lanes.Values)
+                    foreach (var (queue, lane) in _lanes)
                     {
                         Grant(lane);
+                        if (lane.IsIdle)
+                        {
+                            _lanes.Remove(queue);
+                        }
                     }
                 }
             },
@@ -78,6 +82,17 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             var lane = LaneOf(queue);
             Consume(lane, count);
             Signal(lane);
+        }
+    }
+
+    internal int LaneCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lanes.Count;
+            }
         }
     }
 
@@ -384,6 +399,8 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         public int Reserved { get; set; }
 
         public int Next { get; set; }
+
+        public bool IsIdle => Sessions.Count == 0 && Waiting.Count == 0 && Reserved == 0;
     }
 }
 
