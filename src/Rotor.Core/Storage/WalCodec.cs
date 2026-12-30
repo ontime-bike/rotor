@@ -9,6 +9,9 @@ public static class WalCodec
 {
     private const int HeaderSize = 8;
 
+    // Marks an entry that names its queue.
+    private const byte QueueFlag = 0x80;
+
     public static void Write(MemoryStream destination, WalEntry entry)
     {
         var start = (int)destination.Position;
@@ -17,7 +20,9 @@ public static class WalCodec
         {
             writer.Write(entry.Sequence);
             writer.Write(entry.Epoch);
-            writer.Write((byte)entry.Type);
+            writer.Write((byte)((byte)entry.Type | QueueFlag));
+            writer.Write(entry.Queue.Name);
+            writer.Write(entry.Queue.Generation);
             writer.Write(entry.TaskId);
             writer.Write(entry.Version);
             writer.Write(entry.ScheduleAtUnixMs);
@@ -63,7 +68,13 @@ public static class WalCodec
         using var reader = new BinaryReader(new MemoryStream(body.ToArray()), Encoding.UTF8);
         var sequence = reader.ReadInt64();
         var epoch = reader.ReadInt64();
-        var type = (WalEntryType)reader.ReadByte();
+        var type = reader.ReadByte();
+        if ((type & QueueFlag) == 0)
+        {
+            throw new InvalidDataException("The WAL was written before queues existed and cannot be read.");
+        }
+
+        var queue = new QueueId(reader.ReadString(), reader.ReadInt64());
         var taskId = reader.ReadString();
         var version = reader.ReadInt64();
         var scheduleAt = reader.ReadInt64();
@@ -72,7 +83,8 @@ public static class WalCodec
         return new WalEntry(
             sequence,
             epoch,
-            type,
+            (WalEntryType)(type & ~QueueFlag),
+            queue,
             taskId,
             version,
             scheduleAt,

@@ -14,6 +14,11 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Rotor.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Rotor.Core.Tests\QueueDefaults.cs" Link="QueueDefaults.cs" />
   </ItemGroup>
 
   <ItemGroup>

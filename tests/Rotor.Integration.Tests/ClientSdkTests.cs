@@ -17,14 +17,15 @@ public sealed class ClientSdkTests
         var large = new byte[1024 * 1024];
 
         var created = await client.EnqueueAsync(
+            QueueDefaults.Queue,
             Enumerable.Range(0, 1200).Select(i => new NewRotorTask($"task-{i}", "x"u8.ToArray(), later))
                 .Concat(Enumerable.Range(0, 5).Select(i => new NewRotorTask($"large-{i}", large, later))));
 
         Assert.Equal(1205, created.Count);
         Assert.All(created, Assert.True);
-        Assert.False(await client.EnqueueAsync("task-0", "y"u8.ToArray(), later));
-        Assert.False(await client.DeleteAsync("task-0", 2));
-        Assert.True(await client.DeleteAsync("task-0", 1));
+        Assert.False(await client.EnqueueAsync(QueueDefaults.Queue, "task-0", "y"u8.ToArray(), later));
+        Assert.False(await client.DeleteAsync(QueueDefaults.Queue, "task-0", 2));
+        Assert.True(await client.DeleteAsync(QueueDefaults.Queue, "task-0", 1));
         Assert.Null(await host.Node.GetAsync("task-0"));
     }
 
@@ -33,12 +34,13 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "first"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "first"u8.ToArray());
         var seen = new ConcurrentQueue<(string Payload, long Version)>();
         var acknowledged = new ConcurrentQueue<Acknowledgment>();
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             (task, _) =>
             {
                 seen.Enqueue((Encoding.UTF8.GetString(task.Payload.Span), task.Version));
@@ -64,12 +66,13 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=2000");
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "slow"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "slow"u8.ToArray());
         var deliveries = 0;
         var acknowledged = new ConcurrentQueue<Acknowledgment>();
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, token) =>
             {
                 Interlocked.Increment(ref deliveries);
@@ -89,12 +92,13 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=450");
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "short"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "short"u8.ToArray());
         var deliveries = 0;
         var acknowledged = new ConcurrentQueue<Acknowledgment>();
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, token) =>
             {
                 Interlocked.Increment(ref deliveries);
@@ -114,15 +118,16 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "doomed"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "doomed"u8.ToArray());
         var acknowledged = new ConcurrentQueue<Acknowledgment>();
         var cancelled = false;
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (task, token) =>
             {
-                await client.DeleteAsync(task.Id, task.Version);
+                await client.DeleteAsync(QueueDefaults.Queue, task.Id, task.Version);
                 try
                 {
                     await Task.Delay(Patience, token);
@@ -152,11 +157,12 @@ public sealed class ClientSdkTests
     {
         var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=1000");
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "cut off"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "cut off"u8.ToArray());
         var started = new TaskCompletionSource();
         var cancelled = new TaskCompletionSource();
         using var stop = new CancellationTokenSource();
         var consuming = client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, token) =>
             {
                 started.SetResult();
@@ -180,11 +186,12 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=1000");
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "flaky"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "flaky"u8.ToArray());
         var versions = new ConcurrentQueue<long>();
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             (task, _) =>
             {
                 versions.Enqueue(task.Version);
@@ -206,11 +213,12 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync(Enumerable.Range(0, 20).Select(i => new NewRotorTask($"task-{i}", "x"u8.ToArray())));
+        await client.EnqueueAsync(QueueDefaults.Queue, Enumerable.Range(0, 20).Select(i => new NewRotorTask($"task-{i}", "x"u8.ToArray())));
         int running = 0, most = 0, done = 0;
         using var stop = new CancellationTokenSource(Patience);
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, token) =>
             {
                 var now = Interlocked.Increment(ref running);
@@ -236,11 +244,12 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "x"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "x"u8.ToArray());
         var started = new TaskCompletionSource();
         var finish = new TaskCompletionSource();
         using var stop = new CancellationTokenSource();
         var consuming = client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, _) =>
             {
                 started.SetResult();
@@ -264,11 +273,12 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync([new NewRotorTask("a", "x"u8.ToArray()), new NewRotorTask("b", "x"u8.ToArray())]);
+        await client.EnqueueAsync(QueueDefaults.Queue, [new NewRotorTask("a", "x"u8.ToArray()), new NewRotorTask("b", "x"u8.ToArray())]);
         var started = new TaskCompletionSource<string>();
         var finish = new TaskCompletionSource();
         using var stop = new CancellationTokenSource();
         var consuming = client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (task, _) =>
             {
                 started.SetResult(task.Id);
@@ -292,11 +302,12 @@ public sealed class ClientSdkTests
     {
         await using var host = await TestHost.StartAsync();
         using var client = Connect(host);
-        await client.EnqueueAsync("a", "x"u8.ToArray());
+        await client.EnqueueAsync(QueueDefaults.Queue, "a", "x"u8.ToArray());
         var cancelled = new TaskCompletionSource();
         using var stop = new CancellationTokenSource();
 
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             async (_, token) =>
             {
                 await stop.CancelAsync();
@@ -325,13 +336,14 @@ public sealed class ClientSdkTests
         {
             var host = await TestHost.StartAsync(null, port, settings);
             using var client = Connect(host);
-            await client.EnqueueAsync("before", "x"u8.ToArray());
+            await client.EnqueueAsync(QueueDefaults.Queue, "before", "x"u8.ToArray());
             var started = new TaskCompletionSource();
             var finish = new TaskCompletionSource();
             var handled = new ConcurrentQueue<string>();
             var acknowledged = new ConcurrentQueue<Acknowledgment>();
             using var stop = new CancellationTokenSource(Patience);
             var consuming = client.ConsumeAsync(
+                QueueDefaults.Queue,
                 async (task, _) =>
                 {
                     handled.Enqueue(task.Id);
@@ -359,7 +371,7 @@ public sealed class ClientSdkTests
             finish.SetResult();
             await using var restarted = await TestHost.StartAsync(null, port, settings);
             using var producer = Connect(restarted);
-            await producer.EnqueueAsync("after", "x"u8.ToArray());
+            await producer.EnqueueAsync(QueueDefaults.Queue, "after", "x"u8.ToArray());
             await consuming.WaitAsync(Patience);
 
             Assert.Equal(["before", "after"], handled);

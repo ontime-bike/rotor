@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using Rotor.Core;
 using Rotor.Core.Storage;
+using Rotor.Storage.Memory;
 
 namespace Rotor.Integration.Tests;
 
@@ -8,6 +10,16 @@ namespace Rotor.Integration.Tests;
 internal sealed class SharedStorage : IRotorStorage
 {
     private readonly ConcurrentDictionary<int, Data> _partitions = new();
+    private readonly MemoryStorage _queues = new();
+
+    public ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken) =>
+        _queues.ListQueuesAsync(cancellationToken);
+
+    public ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken) =>
+        _queues.CreateQueueAsync(queue, cancellationToken);
+
+    public ValueTask<bool> DeleteQueueAsync(string name, CancellationToken cancellationToken) =>
+        _queues.DeleteQueueAsync(name, cancellationToken);
 
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 

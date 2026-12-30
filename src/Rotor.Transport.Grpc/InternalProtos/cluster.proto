@@ -13,8 +13,8 @@ service RotorCluster {
   // Every task must belong to the same partition.
   rpc Enqueue(rotor.v1.EnqueueRequest) returns (ClusterEnqueueResponse);
   rpc Delete(rotor.v1.DeleteRequest) returns (rotor.v1.DeleteResponse);
-  rpc Acknowledge(rotor.v1.Ack) returns (rotor.v1.AckResult);
-  rpc Renew(rotor.v1.TaskRef) returns (rotor.v1.HeartbeatResult);
+  rpc Acknowledge(ClusterAck) returns (rotor.v1.AckResult);
+  rpc Renew(ClusterTaskRef) returns (rotor.v1.HeartbeatResult);
   // Lets the caller send due tasks of its partitions to this node's consumers. The caller first asks for room, and
   // whatever it is granted on a stream is given up when the stream ends.
   rpc Relay(stream RelayRequest) returns (stream CapacityGrant);
@@ -32,13 +32,24 @@ message ClusterEnqueueResponse {
   repeated EnqueueOutcome outcomes = 1;
 }
 
+// The client protocol takes the queue of these two from the stream they arrive on.
+message ClusterAck {
+  string queue = 1;
+  rotor.v1.Ack ack = 2;
+}
+
+message ClusterTaskRef {
+  string queue = 1;
+  rotor.v1.TaskRef task = 2;
+}
+
 message RelayRequest {
   oneof message {
     CapacityRequest want = 1;
     // The ID of a request that no longer needs an answer. A grant may already be on its way.
     int64 cancel = 2;
     // Granted room that will not be used.
-    int32 give_back = 3;
+    GiveBack give_back = 3;
     // Each task uses one granted slot.
     DeliveryBatch deliver = 4;
   }
@@ -47,14 +58,23 @@ message RelayRequest {
 message CapacityRequest {
   int64 id = 1;
   int32 max = 2;
+  string queue = 3;
+}
+
+message GiveBack {
+  string queue = 1;
+  int32 count = 2;
 }
 
 message CapacityGrant {
   // Of the request this answers.
   int64 id = 1;
   int32 count = 2;
+  string queue = 3;
 }
 
 message DeliveryBatch {
   repeated rotor.v1.TaskDelivery tasks = 1;
+  // Of all the tasks.
+  string queue = 2;
 }

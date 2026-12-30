@@ -7,7 +7,7 @@ namespace Rotor.Core.Storage;
 /// <summary>Layout: magic, last applied sequence, highest deleted version, task count, tasks, CRC32 of everything before it.</summary>
 public static class SnapshotCodec
 {
-    private const uint Magic = 0x32544F52; // "ROT2"
+    private const uint Magic = 0x33544F52; // "ROT3"
 
     public static ReadOnlyMemory<byte> Encode(long lastAppliedSequence, long deletedVersion, IReadOnlyCollection<TaskItem> tasks)
     {
@@ -19,6 +19,8 @@ public static class SnapshotCodec
         writer.Write(tasks.Count);
         foreach (var task in tasks)
         {
+            writer.Write(task.Queue.Name);
+            writer.Write(task.Queue.Generation);
             writer.Write(task.TaskId);
             writer.Write(task.Version);
             writer.Write(task.ScheduleAtUnixMs);
@@ -53,13 +55,14 @@ public static class SnapshotCodec
         var tasks = new TaskItem[reader.ReadInt32()];
         for (var i = 0; i < tasks.Length; i++)
         {
+            var queue = new QueueId(reader.ReadString(), reader.ReadInt64());
             var taskId = reader.ReadString();
             var version = reader.ReadInt64();
             var scheduleAt = reader.ReadInt64();
             var state = (TaskState)reader.ReadByte();
             var lease = reader.ReadInt64();
             var payload = reader.ReadBytes(reader.ReadInt32());
-            tasks[i] = new TaskItem(taskId, payload, scheduleAt, version, state, lease < 0 ? null : lease);
+            tasks[i] = new TaskItem(queue, taskId, payload, scheduleAt, version, state, lease < 0 ? null : lease);
         }
 
         return new Snapshot(lastApplied, deletedVersion, tasks);

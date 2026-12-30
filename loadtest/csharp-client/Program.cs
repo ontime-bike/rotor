@@ -3,6 +3,7 @@ using Rotor.Client;
 
 var address = Setting("ROTOR_ADDRESS", "http://localhost:8080");
 var name = Setting("CLIENT_NAME", "csharp");
+var queue = Setting("QUEUE", name);
 var taskCount = Number("TASKS", 10_000);
 var payloadBytes = Number("PAYLOAD_BYTES", 256);
 var prefetch = Number("PREFETCH", 2_000);
@@ -38,6 +39,7 @@ try
 {
     await SeedAsync();
     await client.ConsumeAsync(
+        queue,
         ProcessAsync,
         new ConsumeOptions
         {
@@ -67,7 +69,8 @@ async Task SeedAsync()
         try
         {
             // Repeating it is harmless: existing tasks are left untouched.
-            await client.EnqueueAsync(tasks, stop.Token);
+            await client.CreateQueueAsync(queue, stop.Token);
+            await client.EnqueueAsync(queue, tasks, stop.Token);
             break;
         }
         catch (RpcException exception) when (!stop.IsCancellationRequested)
@@ -77,7 +80,7 @@ async Task SeedAsync()
         }
     }
 
-    Console.WriteLine($"Seeded {taskCount} tasks.");
+    Console.WriteLine($"Seeded {taskCount} tasks in queue {queue}.");
 }
 
 async Task<TaskResult> ProcessAsync(RotorTask task, CancellationToken cancellationToken)

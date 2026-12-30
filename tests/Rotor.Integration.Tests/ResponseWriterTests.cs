@@ -4,8 +4,10 @@ using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Rotor.Cluster.SingleNode;
 using Rotor.Core;
 using Rotor.Core.Dispatch;
+using Rotor.Storage.Memory;
 using Rotor.Transport.Grpc;
 using Rotor.Transport.Grpc.V1;
 
@@ -62,18 +64,23 @@ public sealed class ResponseWriterTests
         private readonly RequestReader _requests;
         private readonly CancellationTokenSource _cancel = new();
         private readonly Task _consuming;
+        private readonly RotorNode _node;
 
         public SlowConsumerStream(int maxInFlight)
         {
             _dispatcher = new GrpcTaskDispatcher(Time);
+            _node = RotorNode.StartAsync(
+                new RotorOptions(), new MemoryStorage(), new SingleNodeCoordinator(), _dispatcher)
+                .GetAwaiter().GetResult();
+            _node.CreateQueueAsync(QueueDefaults.Queue).GetAwaiter().GetResult();
             var service = new RotorGrpcService(
-                () => throw new InvalidOperationException(),
+                () => _node,
                 _dispatcher,
                 new Lifetime(),
                 NullLogger<RotorGrpcService>.Instance);
             _requests = new RequestReader(new ConsumeRequest
             {
-                Subscribe = new Subscribe { Consumer = "slow", MaxInFlight = maxInFlight }
+                Subscribe = new Subscribe { Queue = QueueDefaults.Queue, Consumer = "slow", MaxInFlight = maxInFlight }
             });
             _consuming = service.Consume(_requests, Responses, new CallContext(_cancel.Token));
         }
@@ -84,6 +91,7 @@ public sealed class ResponseWriterTests
 
         public Task DispatchAsync(string taskId, int payloadBytes = 1) =>
             _dispatcher.DispatchAsync(
+                QueueDefaults.Queue,
                 [
                     new TaskDispatch(
                         taskId, new byte[payloadBytes], 0, 1, Time.GetUtcNow().ToUnixTimeMilliseconds() + 30_000)
@@ -94,6 +102,7 @@ public sealed class ResponseWriterTests
         {
             await _cancel.CancelAsync();
             await _consuming;
+            await _node.DisposeAsync();
             _cancel.Dispose();
         }
     }

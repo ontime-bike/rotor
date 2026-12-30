@@ -74,7 +74,7 @@ public sealed class SecurityTests : IDisposable
         await using var host = await TestHost.StartAsync($"--Rotor:Security:Client:Token={ClientToken}");
 
         async Task CallAsync() => await host.Client.EnqueueAsync(
-            new EnqueueRequest { Tasks = { new NewTask { TaskId = "task" } } },
+            new EnqueueRequest { Queue = QueueDefaults.Queue, Tasks = { new NewTask { TaskId = "task" } } },
             new Metadata { { "authorization", authorization } });
 
         if (accepted)
@@ -150,7 +150,7 @@ public sealed class SecurityTests : IDisposable
         using var consumer = client.Consume(cancellationToken: deadline.Token);
         await consumer.RequestStream.WriteAsync(new ConsumeRequest
         {
-            Subscribe = new Subscribe { Consumer = "test", MaxInFlight = 1 }
+            Subscribe = new Subscribe { Queue = QueueDefaults.Queue, Consumer = "test", MaxInFlight = 1 }
         });
 
         // The task is forwarded to its owner, relayed back to the consumer, and its ack forwarded again.
@@ -298,9 +298,10 @@ public sealed class SecurityTests : IDisposable
         });
 
         using var client = Sdk(ClientToken);
-        Assert.True(await client.EnqueueAsync("a", "payload"u8.ToArray()));
+        Assert.True(await client.EnqueueAsync(QueueDefaults.Queue, "a", "payload"u8.ToArray()));
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.ConsumeAsync(
+            QueueDefaults.Queue,
             (_, _) =>
             {
                 stop.Cancel();
@@ -312,6 +313,7 @@ public sealed class SecurityTests : IDisposable
         using var intruder = Sdk("wrong");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var exception = await Assert.ThrowsAsync<RpcException>(() => intruder.ConsumeAsync(
+            QueueDefaults.Queue,
             (_, _) => Task.FromResult(TaskResult.Complete()), cancellationToken: deadline.Token));
         Assert.Equal(StatusCode.Unauthenticated, exception.StatusCode);
     }
@@ -340,12 +342,14 @@ public sealed class SecurityTests : IDisposable
         await client.EnqueueAsync(
             new EnqueueRequest
             {
+                Queue = QueueDefaults.Queue,
                 Tasks = { new NewTask { TaskId = id, Payload = ByteString.CopyFromUtf8("payload") } }
             },
             deadline: DateTime.UtcNow.AddSeconds(10));
 
     private static async Task AckAsync(ClusterClient client) =>
-        await client.AcknowledgeAsync(new Ack(), deadline: DateTime.UtcNow.AddSeconds(10));
+        await client.AcknowledgeAsync(new Rotor.Transport.Grpc.Cluster.V1.ClusterAck { Queue = QueueDefaults.Queue, Ack = new Ack() },
+            deadline: DateTime.UtcNow.AddSeconds(10));
 
     private static async Task ExpectAsync(StatusCode status, Func<Task> call) =>
         Assert.Equal(status, (await Assert.ThrowsAsync<RpcException>(call)).StatusCode);

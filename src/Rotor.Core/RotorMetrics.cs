@@ -29,12 +29,15 @@ public static class RotorMetrics
 
     static RotorMetrics()
     {
-        Meter.CreateObservableGauge("rotor.partition.scheduled", () => Observe(p => p.ScheduledCount));
-        Meter.CreateObservableGauge("rotor.partition.in_flight", () => Observe(p => p.InFlightCount));
+        Meter.CreateObservableGauge("rotor.partition.scheduled", () => Observe(q => q.Scheduled));
+        Meter.CreateObservableGauge("rotor.partition.in_flight", () => Observe(q => q.InFlight));
     }
 
-    private static IEnumerable<Measurement<int>> Observe(Func<PartitionEngine, int> value) =>
-        Partitions.Keys.Select(p => new Measurement<int>(value(p), new KeyValuePair<string, object?>("partition", p.PartitionId)));
+    public static KeyValuePair<string, object?> QueueTag(string queue) => new("queue", queue);
+
+    private static IEnumerable<Measurement<int>> Observe(Func<(string Queue, int Scheduled, int InFlight), int> value) =>
+        Partitions.Keys.SelectMany(p => p.QueueGauges.Select(q => new Measurement<int>(
+            value(q), new KeyValuePair<string, object?>("partition", p.PartitionId), QueueTag(q.Queue))));
 
     private static Histogram<double> Histogram(string name, double[] buckets) =>
         Meter.CreateHistogram(name, advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = buckets });

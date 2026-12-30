@@ -22,6 +22,33 @@ public sealed class RotorGrpcService(
     // Well below the 4 MiB that gRPC clients accept by default.
     private const int MaxResponseBytes = 2 * 1024 * 1024;
 
+    public override async Task<CreateQueueResponse> CreateQueue(CreateQueueRequest request, ServerCallContext context)
+    {
+        if (!QueueId.IsValidName(request.Queue))
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                $"A queue name has 1 to {QueueId.MaxNameLength} ASCII letters, digits, '.', '_' or '-'."));
+        }
+
+        return new CreateQueueResponse
+        {
+            Created = await node().CreateQueueAsync(request.Queue, context.CancellationToken)
+        };
+    }
+
+    public override async Task<DeleteQueueResponse> DeleteQueue(DeleteQueueRequest request, ServerCallContext context)
+    {
+        RequireQueueName(request.Queue);
+        return new DeleteQueueResponse
+        {
+            Deleted = await node().DeleteQueueAsync(request.Queue, context.CancellationToken)
+        };
+    }
+
+    public override async Task<ListQueuesResponse> ListQueues(ListQueuesRequest request, ServerCallContext context) =>
+        new() { Queues = { await node().ListQueuesAsync(context.CancellationToken) } };
+
     public override async Task<EnqueueResponse> Enqueue(
         EnqueueRequest request, ServerCallContext context)
     {
@@ -30,7 +57,9 @@ public sealed class RotorGrpcService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Every task needs an ID and a valid schedule."));
         }
 
-        var created = await AvailableAsync(() => _router.EnqueueAsync(request.Tasks, context.CancellationToken));
+        await RequireQueueAsync(request.Queue, context.CancellationToken);
+        var created = await AvailableAsync(
+            () => _router.EnqueueAsync(request.Queue, request.Tasks, context.CancellationToken));
         return new EnqueueResponse { Created = { created } };
     }
 
@@ -41,17 +70,49 @@ public sealed class RotorGrpcService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "A task ID is required."));
         }
 
+        await RequireQueueAsync(request.Queue, context.CancellationToken);
         return new DeleteResponse
         {
             Deleted = await AvailableAsync(() => _router.DeleteAsync(request, context.CancellationToken))
         };
     }
 
+    private static void RequireQueueName(string queue)
+    {
+        if (queue.Length == 0)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "A queue name is required."));
+        }
+    }
+
+    private async Task RequireQueueAsync(string queue, CancellationToken cancellationToken)
+    {
+        RequireQueueName(queue);
+        try
+        {
+            await node().Queues.ResolveAsync(queue, cancellationToken);
+        }
+        catch (QueueNotFoundException exception)
+        {
+            throw NotFound(exception.Message);
+        }
+    }
+
+    private static RpcException NotFound(string message) => new(new Status(StatusCode.NotFound, message));
+
     private static async Task<T> AvailableAsync<T>(Func<Task<T>> operation)
     {
         try
         {
             return await operation();
+        }
+        catch (QueueNotFoundException exception)
+        {
+            throw NotFound(exception.Message);
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.NotFound)
+        {
+            throw NotFound(exception.Status.Detail);
         }
         catch (Exception exception) when (exception is PartitionNotOwnedException or RpcException)
         {
@@ -65,8 +126,19 @@ public sealed class RotorGrpcService(
         ServerCallContext context)
     {
         // Streams never end on their own, so they must close for the server to shut down.
+        // Not disposed, because a refresh of the queues may still be cancelling it when the call ends.
+        var deleted = new CancellationTokenSource();
         using var closing = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, lifetime.ApplicationStopping);
+            context.CancellationToken, lifetime.ApplicationStopping, deleted.Token);
+        var queue = "";
+        void OnQueueRemoved(string name)
+        {
+            if (name == queue)
+            {
+                deleted.Cancel();
+            }
+        }
+
         try
         {
             if (!await requestStream.MoveNext(closing.Token)
@@ -76,7 +148,10 @@ public sealed class RotorGrpcService(
                     StatusCode.InvalidArgument, "The first message must subscribe with a positive max_in_flight."));
             }
 
-            var session = dispatcher.Register(subscribe.Consumer, subscribe.MaxInFlight);
+            queue = subscribe.Queue;
+            node().Queues.Removed += OnQueueRemoved;
+            await RequireQueueAsync(queue, closing.Token);
+            var session = dispatcher.Register(queue, subscribe.Consumer, subscribe.MaxInFlight);
             using var pendingAcks = new SemaphoreSlim(MaxPendingAcks);
             var writing = WriteAsync(session, pendingAcks, responseStream, closing);
             try
@@ -122,6 +197,18 @@ public sealed class RotorGrpcService(
             {
                 throw new RpcException(new Status(StatusCode.Unavailable, "The server is shutting down."));
             }
+
+            if (deleted.IsCancellationRequested)
+            {
+                throw NotFound($"Queue '{queue}' was deleted.");
+            }
+        }
+        finally
+        {
+            if (queue.Length > 0)
+            {
+                node().Queues.Removed -= OnQueueRemoved;
+            }
         }
     }
 
@@ -130,7 +217,7 @@ public sealed class RotorGrpcService(
         AckStatus status;
         try
         {
-            status = await _router.AcknowledgeAsync(ack);
+            status = await _router.AcknowledgeAsync(session.Queue, ack);
         }
         catch (Exception exception)
         {
@@ -154,7 +241,7 @@ public sealed class RotorGrpcService(
             LeaseRenewal? outcome = null;
             try
             {
-                result = await _router.RenewAsync(task);
+                result = await _router.RenewAsync(session.Queue, task);
                 outcome = result.Status switch
                 {
                     AckStatus.Accepted => new LeaseRenewal(RescheduleResult.Accepted, result.LeaseExpiresAtUnixMs),

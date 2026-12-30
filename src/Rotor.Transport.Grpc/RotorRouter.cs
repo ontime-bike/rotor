@@ -23,10 +23,11 @@ public sealed class RotorRouter(
     private Task _refresh = Task.CompletedTask;
     private long _refreshedAt;
 
-    public async Task<bool[]> EnqueueAsync(IReadOnlyList<NewTask> tasks, CancellationToken cancellationToken)
+    public async Task<bool[]> EnqueueAsync(
+        string queue, IReadOnlyList<NewTask> tasks, CancellationToken cancellationToken)
     {
         var created = new bool[tasks.Count];
-        var partitions = Enumerable.Range(0, tasks.Count).GroupBy(i => node().PartitionFor(tasks[i].TaskId));
+        var partitions = Enumerable.Range(0, tasks.Count).GroupBy(i => node().PartitionFor(queue, tasks[i].TaskId));
         await Task.WhenAll(partitions.Select(async group =>
         {
             var pending = group.ToList();
@@ -46,10 +47,10 @@ public sealed class RotorRouter(
             await RouteAsync(
                 group.Key,
                 async () => Record(await Task.WhenAll(
-                    pending.Select(i => RotorOperations.TryEnqueueAsync(node(), tasks[i], cancellationToken)))),
+                    pending.Select(i => RotorOperations.TryEnqueueAsync(node(), queue, tasks[i], cancellationToken)))),
                 async client =>
                 {
-                    var request = new EnqueueRequest { Tasks = { pending.Select(i => tasks[i]) } };
+                    var request = new EnqueueRequest { Queue = queue, Tasks = { pending.Select(i => tasks[i]) } };
                     var response = await client.EnqueueAsync(request, Options(cancellationToken));
                     return Record(response.Outcomes
                         .Select(o => o == EnqueueOutcome.NotApplied ? (bool?)null : o == EnqueueOutcome.Created)
@@ -62,25 +63,26 @@ public sealed class RotorRouter(
 
     public Task<bool> DeleteAsync(DeleteRequest request, CancellationToken cancellationToken) =>
         RouteAsync(
-            node().PartitionFor(request.TaskId),
-            () => node().DeleteAsync(request.TaskId, request.Version, cancellationToken),
+            node().PartitionFor(request.Queue, request.TaskId),
+            () => node().DeleteAsync(request.Queue, request.TaskId, request.Version, cancellationToken),
             async client => (await client.DeleteAsync(request, Options(cancellationToken))).Deleted,
             cancellationToken);
 
-    public async Task<AckStatus> AcknowledgeAsync(Ack ack) =>
+    public async Task<AckStatus> AcknowledgeAsync(string queue, Ack ack) =>
         ack.TaskId.Length == 0
             ? AckStatus.Invalid
             : await RouteAsync(
-                node().PartitionFor(ack.TaskId),
-                () => RotorOperations.AcknowledgeAsync(node(), ack),
-                async client => (await client.AcknowledgeAsync(ack, Options(default))).Status,
+                node().PartitionFor(queue, ack.TaskId),
+                () => RotorOperations.AcknowledgeAsync(node(), queue, ack),
+                async client => (await client.AcknowledgeAsync(
+                    new ClusterAck { Queue = queue, Ack = ack }, Options(default))).Status,
                 default);
 
-    public Task<HeartbeatResult> RenewAsync(TaskRef task) =>
+    public Task<HeartbeatResult> RenewAsync(string queue, TaskRef task) =>
         RouteAsync(
-            node().PartitionFor(task.TaskId),
-            () => RotorOperations.RenewAsync(node(), task),
-            async client => await client.RenewAsync(task, Options(default)),
+            node().PartitionFor(queue, task.TaskId),
+            () => RotorOperations.RenewAsync(node(), queue, task),
+            async client => await client.RenewAsync(new ClusterTaskRef { Queue = queue, Task = task }, Options(default)),
             default);
 
     public void Dispose()

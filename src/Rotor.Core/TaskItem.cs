@@ -1,6 +1,7 @@
 namespace Rotor.Core;
 
 public sealed record TaskItem(
+    QueueId Queue,
     string TaskId,
     ReadOnlyMemory<byte> Payload,
     long ScheduleAtUnixMs,

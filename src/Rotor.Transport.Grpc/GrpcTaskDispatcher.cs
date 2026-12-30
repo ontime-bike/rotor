@@ -9,7 +9,7 @@ namespace Rotor.Transport.Grpc;
 
 /// <summary>
 /// Spreads tasks round-robin over the connected consumers that have capacity. Partitions reserve that capacity before
-/// leasing tasks, so nothing is leased while no consumer has room.
+/// leasing tasks, so nothing is leased while no consumer has room. Each queue has its own consumers and reservations.
 /// </summary>
 public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
 {
@@ -18,13 +18,10 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         RotorMetrics.Meter.CreateUpDownCounter<int>("rotor.transport.consumers");
 
     private readonly Lock _gate = new();
-    private readonly List<ConsumerSession> _sessions = [];
-    private readonly LinkedList<(TaskCompletionSource<int> Granted, int Max)> _waiting = new();
+    private readonly Dictionary<string, Lane> _lanes = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
     private readonly ITimer _expiryTimer;
-    private int _reserved;
     private TaskCompletionSource _capacityChanged = NewSignal();
-    private int _next;
 
     public GrpcTaskDispatcher(TimeProvider time)
     {
@@ -36,7 +33,10 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             {
                 lock (_gate)
                 {
-                    Grant();
+                    foreach (var lane in _lanes.Values)
+                    {
+                        Grant(lane);
+                    }
                 }
             },
             null,
@@ -44,15 +44,17 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             TimeSpan.FromSeconds(1));
     }
 
-    public async ValueTask<int> ReserveAsync(int max, CancellationToken cancellationToken)
+    public async ValueTask<int> ReserveAsync(string queue, int max, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
         var granted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Lane lane;
         LinkedListNode<(TaskCompletionSource<int>, int)> waiter;
         lock (_gate)
         {
-            waiter = _waiting.AddLast((granted, max));
-            Grant();
+            lane = LaneOf(queue);
+            waiter = lane.Waiting.AddLast((granted, max));
+            Grant(lane);
         }
 
         using var registration = cancellationToken.Register(() =>
@@ -61,26 +63,28 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             {
                 if (granted.TrySetCanceled(cancellationToken) && waiter.List is not null)
                 {
-                    _waiting.Remove(waiter);
-                    Grant();
+                    lane.Waiting.Remove(waiter);
+                    Grant(lane);
                 }
             }
         });
         return await granted.Task;
     }
 
-    public void Unreserve(int count)
+    public void Unreserve(string queue, int count)
     {
         lock (_gate)
         {
-            Consume(count);
-            Signal();
+            var lane = LaneOf(queue);
+            Consume(lane, count);
+            Signal(lane);
         }
     }
 
     public void Dispose() => _expiryTimer.Dispose();
 
-    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public async ValueTask DispatchAsync(
+        string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         var index = 0;
         try
@@ -90,7 +94,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 Task capacityChanged;
                 lock (_gate)
                 {
-                    index = SendAvailable(batch, index);
+                    index = SendAvailable(LaneOf(queue), batch, index);
                     if (index == batch.Count)
                     {
                         return;
@@ -108,7 +112,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         {
             if (index < batch.Count)
             {
-                Unreserve(batch.Count - index);
+                Unreserve(queue, batch.Count - index);
             }
         }
     }
@@ -117,24 +121,25 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     /// Sends what the consumers have room for now and returns how much of the batch that was. The slots of the rest
     /// stay reserved.
     /// </summary>
-    internal int DispatchAvailable(IReadOnlyList<TaskDispatch> batch)
+    internal int DispatchAvailable(string queue, IReadOnlyList<TaskDispatch> batch)
     {
         lock (_gate)
         {
-            return SendAvailable(batch, 0);
+            return SendAvailable(LaneOf(queue), batch, 0);
         }
     }
 
-    internal ConsumerSession Register(string consumer, int maxInFlight)
+    internal ConsumerSession Register(string queue, string consumer, int maxInFlight)
     {
-        var session = new ConsumerSession(consumer, maxInFlight);
+        var session = new ConsumerSession(queue, consumer, maxInFlight);
         lock (_gate)
         {
-            _sessions.Add(session);
-            Signal();
+            var lane = LaneOf(queue);
+            lane.Sessions.Add(session);
+            Signal(lane);
         }
 
-        Consumers.Add(1, session.Tag);
+        Consumers.Add(1, session.Tag, RotorMetrics.QueueTag(queue));
         return session;
     }
 
@@ -142,11 +147,11 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     {
         lock (_gate)
         {
-            _sessions.Remove(session);
+            LaneOf(session.Queue).Sessions.Remove(session);
         }
 
         session.Responses.Writer.TryComplete();
-        Consumers.Add(-1, session.Tag);
+        Consumers.Add(-1, session.Tag, RotorMetrics.QueueTag(session.Queue));
     }
 
     /// <summary>Sends the consumer nothing more. What it holds stays outstanding.</summary>
@@ -166,7 +171,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             session.Renewing.Remove((taskId, version));
             if (session.Outstanding.Remove((taskId, version)))
             {
-                Signal();
+                Signal(LaneOf(session.Queue));
             }
         }
     }
@@ -201,7 +206,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 session.Renewing.Remove(key);
                 if (session.Outstanding.Remove(key))
                 {
-                    Signal();
+                    Signal(LaneOf(session.Queue));
                 }
 
                 return;
@@ -227,7 +232,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 session.Expiries.Enqueue(key, expiresAt);
                 if (expiresAt <= _time.GetUtcNow().ToUnixTimeMilliseconds())
                 {
-                    Signal();
+                    Signal(LaneOf(session.Queue));
                 }
             }
         }
@@ -256,14 +261,24 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
 
             if (session.Outstanding.Remove(key))
             {
-                Signal();
+                Signal(LaneOf(session.Queue));
             }
 
             return false;
         }
     }
 
-    private int SendAvailable(IReadOnlyList<TaskDispatch> batch, int index)
+    private Lane LaneOf(string queue)
+    {
+        if (!_lanes.TryGetValue(queue, out var lane))
+        {
+            _lanes[queue] = lane = new Lane();
+        }
+
+        return lane;
+    }
+
+    private int SendAvailable(Lane lane, IReadOnlyList<TaskDispatch> batch, int index)
     {
         var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
         for (; index < batch.Count; index++)
@@ -273,12 +288,12 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             // An expired attempt is redelivered by the lease sweep.
             if (dispatch.LeaseExpiresAtUnixMs <= now)
             {
-                Consume(1);
-                Grant();
+                Consume(lane, 1);
+                Grant(lane);
             }
-            else if (TrySend(dispatch, now))
+            else if (TrySend(lane, dispatch, now))
             {
-                Consume(1);
+                Consume(lane, 1);
             }
             else
             {
@@ -289,11 +304,11 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         return index;
     }
 
-    private bool TrySend(TaskDispatch dispatch, long now)
+    private static bool TrySend(Lane lane, TaskDispatch dispatch, long now)
     {
-        for (var i = 0; i < _sessions.Count; i++)
+        for (var i = 0; i < lane.Sessions.Count; i++)
         {
-            var session = _sessions[_next = (_next + 1) % _sessions.Count];
+            var session = lane.Sessions[lane.Next = (lane.Next + 1) % lane.Sessions.Count];
             if (session.Capacity(now) == 0)
             {
                 continue;
@@ -311,7 +326,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                     LeaseExpiresAtUnixMs = dispatch.LeaseExpiresAtUnixMs
                 },
                 null));
-            Sent.Add(1, session.Tag);
+            Sent.Add(1, session.Tag, RotorMetrics.QueueTag(session.Queue));
             return true;
         }
 
@@ -319,18 +334,18 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     }
 
     // Clamped because DispatchAsync also accepts tasks that nothing was reserved for.
-    private void Consume(int count) => _reserved = Math.Max(0, _reserved - count);
+    private static void Consume(Lane lane, int count) => lane.Reserved = Math.Max(0, lane.Reserved - count);
 
     /// <summary>Hands free capacity that is not yet reserved to the longest waiting partitions.</summary>
-    private void Grant()
+    private void Grant(Lane lane)
     {
-        while (_waiting.First?.Value is { } next)
+        while (lane.Waiting.First?.Value is { } next)
         {
             if (!next.Granted.Task.IsCompleted)
             {
                 var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
-                long free = -_reserved;
-                foreach (var session in _sessions)
+                long free = -lane.Reserved;
+                foreach (var session in lane.Sessions)
                 {
                     free += session.Capacity(now);
                 }
@@ -343,22 +358,33 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 var count = (int)Math.Min(free, next.Max);
                 if (next.Granted.TrySetResult(count))
                 {
-                    _reserved += count;
+                    lane.Reserved += count;
                 }
             }
 
-            _waiting.RemoveFirst();
+            lane.Waiting.RemoveFirst();
         }
     }
 
-    private void Signal()
+    private void Signal(Lane lane)
     {
-        Grant();
+        Grant(lane);
         _capacityChanged.TrySetResult();
         _capacityChanged = NewSignal();
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private sealed class Lane
+    {
+        public List<ConsumerSession> Sessions { get; } = [];
+
+        public LinkedList<(TaskCompletionSource<int> Granted, int Max)> Waiting { get; } = new();
+
+        public int Reserved { get; set; }
+
+        public int Next { get; set; }
+    }
 }
 
 /// <summary>A task to deliver, or the result of an acknowledgment or a heartbeat.</summary>
@@ -366,8 +392,10 @@ internal readonly record struct Outbound(
     V1.TaskDelivery? Task = null, AckResult? Result = null, HeartbeatResult? Heartbeat = null);
 
 /// <summary>State of one consumer stream. Capacity is guarded by the dispatcher's lock.</summary>
-internal sealed class ConsumerSession(string consumer, int maxInFlight)
+internal sealed class ConsumerSession(string queue, string consumer, int maxInFlight)
 {
+    public string Queue { get; } = queue;
+
     public KeyValuePair<string, object?> Tag { get; } = new("consumer", consumer);
 
     /// <summary>Lease expiry of each delivery holding capacity; 0 until the writer takes it.</summary>

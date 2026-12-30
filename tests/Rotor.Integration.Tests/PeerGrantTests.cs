@@ -37,7 +37,7 @@ public sealed class PeerGrantTests
         using var dispatcher = new ClusterTaskDispatcher(local, locator, TimeProvider.System);
         using var cancellation = new CancellationTokenSource(Timeout);
 
-        Assert.Equal(5, await dispatcher.ReserveAsync(10, cancellation.Token));
+        Assert.Equal(5, await dispatcher.ReserveAsync(QueueDefaults.Queue, 10, cancellation.Token));
         Assert.Single(peer.Wanted);
     }
 

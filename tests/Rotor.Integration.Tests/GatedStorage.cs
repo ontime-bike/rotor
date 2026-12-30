@@ -1,3 +1,4 @@
+using Rotor.Core;
 using Rotor.Core.Storage;
 
 namespace Rotor.Integration.Tests;
@@ -14,6 +15,15 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
 
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
         inner.InitializeAsync(partitionCount, cancellationToken);
+
+    public ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken) =>
+        inner.ListQueuesAsync(cancellationToken);
+
+    public ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken) =>
+        inner.CreateQueueAsync(queue, cancellationToken);
+
+    public ValueTask<bool> DeleteQueueAsync(string name, CancellationToken cancellationToken) =>
+        inner.DeleteQueueAsync(name, cancellationToken);
 
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(
         int partitionId, long epoch, CancellationToken cancellationToken) =>

@@ -22,6 +22,10 @@ Left for the owner to decide, to be addressed in later phases.
 - A silent network cut between nodes, and the keepalive that should detect it, are untested.
 
 ## Features and operations
+- Queues: each node learns of a deletion up to 1 s late, and tasks added through such a node to a recreated queue are lost.
+- Queues: a `Consume` stream takes one queue. There are no topics or subscriptions (several groups each receiving every task).
+- Queues: no per-queue authorization or settings, and each queue costs every partition a little on each pass, so thousands of queues are untested.
+- Upgrading to queues needs empty storage and all nodes and clients upgraded together.
 - RabbitMQ transport (optional in Phase 2) is not started.
 - No maximum payload size: a task close to 4 MiB can be accepted but too large for a default client.
 - Consumers on a partition owner's node are preferred, so competing consumers are unevenly loaded.

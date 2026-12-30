@@ -1,16 +1,18 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using Rotor.Core;
 using Rotor.Core.Storage;
 
 namespace Rotor.Storage.AzureBlob;
 
 /// <summary>
-/// Layout: partition-count and partitions/{id}/{manifest, snapshot-*, wal-*}. The manifest names the owning epoch,
+/// Layout: partition-count, queues/{hex of name} and partitions/{id}/{manifest, snapshot-*, wal-*}. The manifest names the owning epoch,
 /// the current snapshot and the WAL segments. It is only replaced, and segments are only appended to, on condition
 /// that nobody else changed them since this writer last did. A new owner changes both, which fences off the old one.
 /// </summary>
@@ -51,6 +53,68 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
                 $"Container '{container.Name}' was created with {stored} partitions and cannot be opened with {partitionCount}.");
         }
     }
+
+    private const string QueuePrefix = "queues/";
+
+    public async ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken)
+    {
+        List<QueueId> queues = [];
+        try
+        {
+            await foreach (var blob in container.GetBlobsAsync(
+                new GetBlobsOptions { Prefix = QueuePrefix, Traits = BlobTraits.Metadata }, cancellationToken))
+            {
+                queues.Add(new QueueId(
+                    Encoding.UTF8.GetString(Convert.FromHexString(blob.Name.AsSpan(QueuePrefix.Length))),
+                    long.Parse(blob.Metadata["generation"], CultureInfo.InvariantCulture)));
+            }
+        }
+        catch (RequestFailedException exception) when (exception.ErrorCode == BlobErrorCode.ContainerNotFound)
+        {
+        }
+
+        return queues;
+    }
+
+    public async ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken)
+    {
+        await container.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
+        try
+        {
+            await QueueBlob(queue.Name).UploadAsync(
+                BinaryData.FromString(""),
+                new BlobUploadOptions
+                {
+                    Metadata = new Dictionary<string, string>
+                    {
+                        ["generation"] = queue.Generation.ToString(CultureInfo.InvariantCulture)
+                    },
+                    Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
+                },
+                cancellationToken);
+            return true;
+        }
+        catch (RequestFailedException exception) when (exception.Status is 409 or 412)
+        {
+            return false;
+        }
+    }
+
+    public async ValueTask<bool> DeleteQueueAsync(string name, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await QueueBlob(name).DeleteAsync(cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (RequestFailedException exception) when (exception.Status == 404)
+        {
+            return false;
+        }
+    }
+
+    private BlobClient QueueBlob(string name) =>
+        container.GetBlobClient(QueuePrefix + Convert.ToHexString(Encoding.UTF8.GetBytes(name)));
 
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(
         int partitionId, long epoch, CancellationToken cancellationToken)

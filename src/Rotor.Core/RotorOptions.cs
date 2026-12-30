@@ -4,6 +4,9 @@ public sealed class RotorOptions
 {
     public int PartitionCount { get; init; } = 64;
     public long SlotGranularityMs { get; init; } = 1000;
+    /// <summary>How often a node looks for queues created or deleted by other nodes.</summary>
+    public int QueueRefreshIntervalMs { get; init; } = 1000;
+
     public long DefaultLeaseDurationMs { get; init; } = 30_000;
     public int MaxInFlightPerPartition { get; init; } = 10_000;
     public int ChannelCapacity { get; init; } = 10_000;
@@ -16,6 +19,7 @@ public sealed class RotorOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(PartitionCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SlotGranularityMs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(DefaultLeaseDurationMs);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(QueueRefreshIntervalMs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxInFlightPerPartition);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ChannelCapacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SnapshotIntervalOps);

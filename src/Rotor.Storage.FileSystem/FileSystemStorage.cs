@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
+using Rotor.Core;
 using Rotor.Core.Storage;
 
 namespace Rotor.Storage.FileSystem;
 
 /// <summary>
-/// Layout: {root}/partition-count and {root}/partitions/{id}/{lock, snapshot.bin, wal-{n}.log}.
+/// Layout: {root}/partition-count, {root}/queues/{hex of name} and {root}/partitions/{id}/{lock, snapshot.bin, wal-{n}.log}.
 /// Fencing by epoch is not enforced; a lock file keeps a second process out of a partition.
 /// </summary>
 public sealed class FileSystemStorage(string rootPath) : IRotorStorage
@@ -22,7 +24,7 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
         if (!File.Exists(path))
         {
             var text = partitionCount.ToString(CultureInfo.InvariantCulture);
-            WriteAtomically(path, System.Text.Encoding.ASCII.GetBytes(text));
+            WriteAtomically(path, Encoding.ASCII.GetBytes(text));
             return;
         }
 
@@ -33,6 +35,71 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
                 $"'{_root}' was created with {stored} partitions and cannot be opened with {partitionCount}.");
         }
     }
+
+    private string QueueDirectory => Path.Combine(_root, "queues");
+
+    public async ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(QueueDirectory))
+        {
+            return [];
+        }
+
+        List<QueueId> queues = [];
+        foreach (var path in Directory.EnumerateFiles(QueueDirectory))
+        {
+            var file = Path.GetFileName(path);
+            if (file.Contains('.'))
+            {
+                continue;
+            }
+
+            try
+            {
+                var generation = long.Parse(
+                    await File.ReadAllTextAsync(path, cancellationToken), CultureInfo.InvariantCulture);
+                queues.Add(new QueueId(Encoding.UTF8.GetString(Convert.FromHexString(file)), generation));
+            }
+            catch (FileNotFoundException)
+            {
+                // Deleted while listing.
+            }
+        }
+
+        return queues;
+    }
+
+    public async ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken)
+    {
+        CreateDurableDirectory(QueueDirectory);
+        await using var guard = await LockAsync(QueueDirectory + ".lock", cancellationToken);
+        var path = QueuePath(queue.Name);
+        if (File.Exists(path))
+        {
+            return false;
+        }
+
+        WriteAtomically(path, Encoding.ASCII.GetBytes(queue.Generation.ToString(CultureInfo.InvariantCulture)));
+        return true;
+    }
+
+    public async ValueTask<bool> DeleteQueueAsync(string name, CancellationToken cancellationToken)
+    {
+        CreateDurableDirectory(QueueDirectory);
+        await using var guard = await LockAsync(QueueDirectory + ".lock", cancellationToken);
+        var path = QueuePath(name);
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        File.Delete(path);
+        DirectorySync.Flush(QueueDirectory);
+        return true;
+    }
+
+    private string QueuePath(string name) =>
+        Path.Combine(QueueDirectory, Convert.ToHexString(Encoding.UTF8.GetBytes(name)));
 
     public ValueTask<IPartitionStorage> OpenPartitionAsync(int partitionId, long epoch, CancellationToken cancellationToken)
     {
