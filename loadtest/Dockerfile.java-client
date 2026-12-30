@@ -1,8 +1,11 @@
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /repo
 COPY src/Rotor.Transport.Grpc/Protos/ src/Rotor.Transport.Grpc/Protos/
+COPY pom.xml ./
+COPY sdk/java/ sdk/java/
 COPY loadtest/java-client/ loadtest/java-client/
-RUN mvn -B -q -f loadtest/java-client/pom.xml package
+# The SDK's tests need openssl and a Rotor server; CI runs them.
+RUN mvn -B -q package -Dmaven.test.skip=true
 
 FROM eclipse-temurin:17-jre
 COPY --from=build /repo/loadtest/java-client/target/rotor-loadtest.jar /app/rotor-loadtest.jar

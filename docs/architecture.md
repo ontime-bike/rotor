@@ -179,12 +179,16 @@ Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get o
 
 **C# consumer SDK (`Rotor.Client`).** `RotorClient` offers `CreateQueueAsync`, `DeleteQueueAsync`, `ListQueuesAsync`, and `EnqueueAsync`, `DeleteAsync` and `ConsumeAsync` on a queue, whose handler returns `TaskResult.Complete()` or `TaskResult.Reschedule(...)`. It runs at most `MaxInFlight` handlers, renews each lease at a third of its duration, batches acks, and reconnects with exponential backoff, after which it renews running tasks and resends unanswered acks. A handler's token is cancelled when its lease is lost or runs out, even while disconnected; the client times this from the `lease_remaining_ms` the server sends, so its clock need not match the server's. To stop, it sends `Drain`, so that the server delivers nothing more on the stream, and waits up to `DrainTimeout` for running handlers and their acks.
 
+**Java consumer SDK (`sdk/java`, Java 17).** `io.rotor.client.RotorClient` mirrors the C# one and behaves the same on leases, acks, reconnects and draining. `consume` returns a `RotorConsumer`, whose `stop()` or `close()` drains it and whose `completion()` fails if the server refuses it. Each handler runs on its own thread, at most `maxInFlight` of them; where C# cancels a token, the thread is interrupted and `TaskContext.isCancelled()` turns true. `mvn package` at the repository root builds it and the Java load-test client; its end-to-end tests run only when `ROTOR_SERVER_DLL` names a built `Rotor.Host.dll`.
+
 ## 9. C# / .NET Solution Structure
 
 ```text
 Rotor.sln
 ├── docs/
 │   └── architecture.md
+├── pom.xml                         # Maven build of the Java modules
+├── sdk/java/                       # Java consumer SDK
 ├── src/
 │   ├── Rotor.Core/                 # TaskItem, CarouselIndex, PartitionEngine, core interfaces
 │   ├── Rotor.Client/               # C# consumer SDK
