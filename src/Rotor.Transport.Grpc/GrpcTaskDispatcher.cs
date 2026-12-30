@@ -233,6 +233,9 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         }
     }
 
+    internal long RemainingMs(long expiresAtUnixMs) =>
+        Math.Max(0, expiresAtUnixMs - _time.GetUtcNow().ToUnixTimeMilliseconds());
+
     /// <summary>
     /// Called before a queued task is written. Returns false for an expired attempt, which must not be sent.
     /// </summary>
@@ -247,6 +250,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 // Only from here on can the lease's expiry free the capacity.
                 session.Outstanding[key] = task.LeaseExpiresAtUnixMs;
                 session.Expiries.Enqueue(key, task.LeaseExpiresAtUnixMs);
+                task.LeaseRemainingMs = RemainingMs(task.LeaseExpiresAtUnixMs);
                 return true;
             }
 

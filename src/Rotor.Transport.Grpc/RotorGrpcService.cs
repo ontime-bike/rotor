@@ -175,6 +175,11 @@ public sealed class RotorGrpcService(
             }
         }
 
+        if (result.Status == AckStatus.Accepted)
+        {
+            result.LeaseRemainingMs = dispatcher.RemainingMs(result.LeaseExpiresAtUnixMs);
+        }
+
         session.Responses.Writer.TryWrite(new Outbound(Heartbeat: result));
     }
 

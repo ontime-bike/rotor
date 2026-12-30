@@ -113,7 +113,7 @@ public sealed class RotorClient : IDisposable
     /// <summary>
     /// Runs the handler for each task delivered, renewing its lease until it returns, and reconnects whenever
     /// the stream breaks. Delivery is at least once. A task whose handler throws is delivered again when its lease
-    /// expires. The handler's token is cancelled if the lease is lost or the drain timeout passes.
+    /// expires. The handler's token is cancelled if the lease is lost or runs out, or the drain timeout passes.
     /// <para>
     /// Cancelling <paramref name="cancellationToken"/> stops the consumer: running handlers finish and are
     /// acknowledged, and the method returns. It throws only if the server refuses the consumer.

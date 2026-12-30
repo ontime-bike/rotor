@@ -148,6 +148,34 @@ public sealed class ClientSdkTests
     }
 
     [Fact]
+    public async Task ALeaseThatRunsOutWhileDisconnectedCancelsTheHandler()
+    {
+        var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=1000");
+        using var client = Connect(host);
+        await client.EnqueueAsync("a", "cut off"u8.ToArray());
+        var started = new TaskCompletionSource();
+        var cancelled = new TaskCompletionSource();
+        using var stop = new CancellationTokenSource();
+        var consuming = client.ConsumeAsync(
+            async (_, token) =>
+            {
+                started.SetResult();
+                using var registration = token.Register(cancelled.SetResult);
+                await cancelled.Task;
+                return TaskResult.Complete();
+            },
+            new ConsumeOptions { DrainTimeout = TimeSpan.FromSeconds(1) },
+            stop.Token);
+        await started.Task.WaitAsync(Patience);
+
+        await host.DisposeAsync();
+        await cancelled.Task.WaitAsync(Patience);
+
+        await stop.CancelAsync();
+        await consuming.WaitAsync(Patience);
+    }
+
+    [Fact]
     public async Task AFailedTaskIsDeliveredAgain()
     {
         await using var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=1000");

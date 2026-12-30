@@ -206,7 +206,8 @@ internal sealed class Consumer(
 
             if (heartbeat.Status == Proto.AckStatus.Accepted)
             {
-                running.Interval = HeartbeatInterval(heartbeat.LeaseExpiresAtUnixMs);
+                running.Interval = HeartbeatInterval(heartbeat.LeaseRemainingMs, heartbeat.LeaseExpiresAtUnixMs);
+                running.ExpireIn(heartbeat.LeaseRemainingMs);
             }
             else if (heartbeat.Status != Proto.AckStatus.Error)
             {
@@ -219,12 +220,13 @@ internal sealed class Consumer(
 
     private void Start(Proto.TaskDelivery delivery)
     {
-        var interval = HeartbeatInterval(delivery.LeaseExpiresAtUnixMs);
+        var interval = HeartbeatInterval(delivery.LeaseRemainingMs, delivery.LeaseExpiresAtUnixMs);
         var running = new Running(delivery.Version)
         {
             Interval = interval,
             HeartbeatDue = Environment.TickCount64 + (long)interval.TotalMilliseconds
         };
+        running.ExpireIn(delivery.LeaseRemainingMs);
         lock (_gate)
         {
             // A delivery of a task still being handled means the older attempt lost its lease.
@@ -272,6 +274,7 @@ internal sealed class Consumer(
             if (_running.TryGetValue(task.Id, out var current) && current == running)
             {
                 _running.Remove(task.Id);
+                running.StopExpiry();
                 if (ack is not null)
                 {
                     _acks[(task.Id, task.Version)] = new PendingAck(ack);
@@ -397,7 +400,9 @@ internal sealed class Consumer(
         {
             foreach (var (taskId, running) in _running)
             {
-                if (running.HeartbeatDue <= now && heartbeat.Tasks.Count < MaxBatchItems)
+                if (!running.Token.IsCancellationRequested
+                    && running.HeartbeatDue <= now
+                    && heartbeat.Tasks.Count < MaxBatchItems)
                 {
                     running.HeartbeatDue = now + (long)running.Interval.TotalMilliseconds;
                     heartbeat.Tasks.Add(new Proto.TaskRef { TaskId = taskId, Version = running.Version });
@@ -416,17 +421,24 @@ internal sealed class Consumer(
         {
             foreach (var running in _running.Values)
             {
-                wait = Math.Min(wait, running.HeartbeatDue - now);
+                if (!running.Token.IsCancellationRequested)
+                {
+                    wait = Math.Min(wait, running.HeartbeatDue - now);
+                }
             }
         }
 
         return TimeSpan.FromMilliseconds(Math.Max(1, wait));
     }
 
-    // The bounds limit the harm of a client clock that differs from the server's.
-    private TimeSpan HeartbeatInterval(long leaseExpiresAtUnixMs) =>
-        options.HeartbeatInterval ?? TimeSpan.FromMilliseconds(Math.Clamp(
-            (leaseExpiresAtUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 3, 10, 10_000));
+    // A server that does not send the time left leaves only its own clock to go by.
+    private TimeSpan HeartbeatInterval(long leaseRemainingMs, long leaseExpiresAtUnixMs)
+    {
+        var left = leaseRemainingMs > 0
+            ? leaseRemainingMs
+            : leaseExpiresAtUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return options.HeartbeatInterval ?? TimeSpan.FromMilliseconds(Math.Clamp(left / 3, 10, 10_000));
+    }
 
     private bool IsDrained()
     {
@@ -476,6 +488,17 @@ internal sealed class Consumer(
         public TimeSpan Interval { get; set; }
 
         public long HeartbeatDue { get; set; }
+
+        /// <summary>Cancels the handler when the lease runs out, whether or not the server can be reached.</summary>
+        public void ExpireIn(long milliseconds)
+        {
+            if (milliseconds > 0)
+            {
+                _cancellation.CancelAfter(TimeSpan.FromMilliseconds(milliseconds));
+            }
+        }
+
+        public void StopExpiry() => _cancellation.CancelAfter(Timeout.InfiniteTimeSpan);
 
         // Off the caller's thread, which holds the lock.
         public void Cancel() => _ = _cancellation.CancelAsync();
