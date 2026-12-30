@@ -1,0 +1,49 @@
+using Grpc.Core;
+using Rotor.Core;
+using Rotor.Core.Cluster;
+using Rotor.Transport.Grpc.V1;
+
+namespace Rotor.Transport.Grpc;
+
+/// <summary>Serves the requests other nodes forward to this one.</summary>
+public sealed class RotorClusterService(Func<RotorNode> node) : Cluster.V1.RotorCluster.RotorClusterBase
+{
+    public override Task<EnqueueResponse> Enqueue(EnqueueRequest request, ServerCallContext context) =>
+        OwnedAsync(async () => new EnqueueResponse
+        {
+            Created =
+            {
+                await Task.WhenAll(request.Tasks.Select(
+                    t => RotorOperations.EnqueueAsync(node(), t, context.CancellationToken)))
+            }
+        });
+
+    public override Task<DeleteResponse> Delete(DeleteRequest request, ServerCallContext context) =>
+        OwnedAsync(async () => new DeleteResponse
+        {
+            Deleted = await node().DeleteAsync(request.TaskId, request.Version, context.CancellationToken)
+        });
+
+    public override Task<AckResult> Acknowledge(Ack request, ServerCallContext context) =>
+        OwnedAsync(async () => new AckResult
+        {
+            TaskId = request.TaskId,
+            Version = request.Version,
+            Status = await RotorOperations.AcknowledgeAsync(node(), request)
+        });
+
+    public override Task<HeartbeatResult> Renew(TaskRef request, ServerCallContext context) =>
+        OwnedAsync(() => RotorOperations.RenewAsync(node(), request));
+
+    private static async Task<T> OwnedAsync<T>(Func<Task<T>> operation)
+    {
+        try
+        {
+            return await operation();
+        }
+        catch (PartitionNotOwnedException exception)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, exception.Message));
+        }
+    }
+}

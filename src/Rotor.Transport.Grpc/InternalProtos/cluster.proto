@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+import "rotor.proto";
+
+package rotor.cluster.v1;
+
+option csharp_namespace = "Rotor.Transport.Grpc.Cluster.V1";
+option java_package = "io.rotor.cluster.v1";
+
+// Between nodes only: each call is applied by the receiving node and never forwarded again.
+// A node that does not own the partition answers FAILED_PRECONDITION without applying anything.
+service RotorCluster {
+  // Every task must belong to the same partition.
+  rpc Enqueue(rotor.v1.EnqueueRequest) returns (rotor.v1.EnqueueResponse);
+  rpc Delete(rotor.v1.DeleteRequest) returns (rotor.v1.DeleteResponse);
+  rpc Acknowledge(rotor.v1.Ack) returns (rotor.v1.AckResult);
+  rpc Renew(rotor.v1.TaskRef) returns (rotor.v1.HeartbeatResult);
+}

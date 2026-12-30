@@ -1,0 +1,238 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using Rotor.Core.Cluster;
+
+namespace Rotor.Cluster.Distributed;
+
+public sealed class DistributedOptions
+{
+    public required ClusterNode Node { get; init; }
+
+    public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>How often leases are renewed and partitions rebalanced; a third of the lease by default.</summary>
+    public TimeSpan? Interval { get; init; }
+}
+
+/// <summary>
+/// Holds a lease on an even share of the partitions. Renewal runs apart from rebalancing, so that slow recovery of one
+/// partition does not cost the node its others.
+/// </summary>
+public sealed class DistributedCoordinator(
+    IClusterStore store,
+    DistributedOptions options,
+    TimeProvider time,
+    ILogger<DistributedCoordinator> logger) : IPartitionCoordinator, IPartitionLocator
+{
+    private readonly ConcurrentDictionary<int, Held> _held = new();
+    private volatile IReadOnlyDictionary<int, ClusterNode> _owners = new Dictionary<int, ClusterNode>();
+
+    private TimeSpan Interval => options.Interval ?? options.LeaseDuration / 3;
+
+    public async ValueTask<IReadOnlyList<PartitionAssignment>> AcquireAsync(
+        int partitionCount, CancellationToken cancellationToken)
+    {
+        await store.InitializeAsync(partitionCount, cancellationToken);
+        return [];
+    }
+
+    public string? AddressOf(int partitionId) =>
+        _owners.TryGetValue(partitionId, out var owner) && owner.Id != options.Node.Id ? owner.Address : null;
+
+    public async Task RefreshAsync(CancellationToken cancellationToken) =>
+        _owners = await store.GetOwnersAsync(cancellationToken);
+
+    public async Task RunAsync(IPartitionHost host, int partitionCount, CancellationToken cancellationToken)
+    {
+        using var renewing = new CancellationTokenSource();
+        // The node also stays listed while a rebalance is busy recovering partitions.
+        var renewal = RepeatAsync(
+            token => Task.WhenAll(
+                RenewAsync(host, token),
+                store.HeartbeatAsync(options.Node, options.LeaseDuration, token).AsTask()),
+            renewing.Token);
+        try
+        {
+            await RepeatAsync(token => RebalanceAsync(host, partitionCount, token), cancellationToken);
+        }
+        finally
+        {
+            // Leases stay renewed until each partition has flushed.
+            await Task.WhenAll(_held.Keys.ToArray().Select(id => GiveUpAsync(host, id)));
+            await renewing.CancelAsync();
+            await renewal;
+            try
+            {
+                await store.RemoveNodeAsync(options.Node.Id, CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Could not unregister node {NodeId}", options.Node.Id);
+            }
+        }
+    }
+
+    private async Task RepeatAsync(Func<CancellationToken, Task> step, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await step(cancellationToken);
+                await Task.Delay(Interval, time, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Cluster coordination failed; retrying");
+                await Task.Delay(Interval, time, CancellationToken.None);
+            }
+        }
+    }
+
+    private Task RenewAsync(IPartitionHost host, CancellationToken cancellationToken) =>
+        Task.WhenAll(_held.ToArray().Select(async entry =>
+        {
+            var (partitionId, held) = entry;
+            var started = time.GetTimestamp();
+            var lost = false;
+            try
+            {
+                using var deadline = new CancellationTokenSource(Interval, time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+                if (await held.Lease.RenewAsync(linked.Token))
+                {
+                    held.RenewedAt = started;
+                }
+                else
+                {
+                    lost = true;
+                }
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Could not renew the lease on partition {PartitionId}", partitionId);
+            }
+
+            // Stops before the lease can run out unseen. Storage fencing covers a node too stalled to get here.
+            if (lost || time.GetElapsedTime(held.RenewedAt) >= options.LeaseDuration - Interval)
+            {
+                if (_held.TryRemove(entry))
+                {
+                    logger.LogWarning("Lost the lease on partition {PartitionId}", partitionId);
+
+                    // Not awaited: closing may hang on unreachable storage, and the other leases need renewing.
+                    _ = CloseAsync(host, partitionId);
+                }
+            }
+        }));
+
+    private async Task RebalanceAsync(IPartitionHost host, int partitionCount, CancellationToken cancellationToken)
+    {
+        // A faulted partition is reopened under a new epoch, here or elsewhere.
+        foreach (var partitionId in host.FaultedPartitions)
+        {
+            await GiveUpAsync(host, partitionId);
+        }
+
+        var live = await store.HeartbeatAsync(options.Node, options.LeaseDuration, cancellationToken);
+        var ids = live.Select(n => n.Id).Append(options.Node.Id).Distinct().Order(StringComparer.Ordinal).ToList();
+        var share = partitionCount / ids.Count
+            + (ids.IndexOf(options.Node.Id) < partitionCount % ids.Count ? 1 : 0);
+
+        foreach (var partitionId in _held.Keys.OrderDescending().Take(Math.Max(0, _held.Count - share)).ToArray())
+        {
+            await GiveUpAsync(host, partitionId);
+        }
+
+        await RefreshAsync(cancellationToken);
+        var opening = new List<Task>();
+        for (var partitionId = 0; partitionId < partitionCount && _held.Count < share; partitionId++)
+        {
+            if (_held.ContainsKey(partitionId) || _owners.ContainsKey(partitionId))
+            {
+                continue;
+            }
+
+            var started = time.GetTimestamp();
+            var lease = await store.TryAcquireAsync(partitionId, options.Node, options.LeaseDuration, cancellationToken);
+            if (lease is null)
+            {
+                continue;
+            }
+
+            var held = new Held(lease, started);
+            _held[partitionId] = held;
+            opening.Add(OpenAsync(host, partitionId, held, cancellationToken));
+        }
+
+        await Task.WhenAll(opening);
+        if (opening.Count > 0)
+        {
+            await RefreshAsync(cancellationToken);
+        }
+    }
+
+    private async Task OpenAsync(IPartitionHost host, int partitionId, Held held, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await host.OpenPartitionAsync(new PartitionAssignment(partitionId, held.Lease.Epoch), cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Could not open partition {PartitionId}", partitionId);
+            await GiveUpAsync(host, partitionId);
+            return;
+        }
+
+        // The lease may have been lost while recovering.
+        if (!_held.ContainsKey(partitionId))
+        {
+            await CloseAsync(host, partitionId);
+        }
+    }
+
+    private async Task GiveUpAsync(IPartitionHost host, int partitionId)
+    {
+        if (!_held.TryGetValue(partitionId, out var held))
+        {
+            return;
+        }
+
+        // Released only once closed, so that the next owner reads a complete WAL.
+        await CloseAsync(host, partitionId);
+        if (_held.TryRemove(new KeyValuePair<int, Held>(partitionId, held)))
+        {
+            try
+            {
+                await held.Lease.ReleaseAsync(CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Could not release partition {PartitionId}; it will expire", partitionId);
+            }
+        }
+    }
+
+    private async Task CloseAsync(IPartitionHost host, int partitionId)
+    {
+        try
+        {
+            await host.ClosePartitionAsync(partitionId);
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Could not close partition {PartitionId}", partitionId);
+        }
+    }
+
+    private sealed class Held(IPartitionLease lease, long renewedAt)
+    {
+        public IPartitionLease Lease { get; } = lease;
+
+        public long RenewedAt { get; set; } = renewedAt;
+    }
+}

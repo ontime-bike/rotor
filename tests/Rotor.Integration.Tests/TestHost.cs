@@ -34,9 +34,14 @@ internal sealed class TestHost : IAsyncDisposable
 
     public HttpClient Http { get; }
 
-    public static async Task<TestHost> StartAsync(params string[] settings)
+    public string Address { get; private set; } = "";
+
+    public static Task<TestHost> StartAsync(params string[] settings) => StartAsync(null, null, settings);
+
+    public static async Task<TestHost> StartAsync(
+        Action<IServiceCollection>? configure, int? port, params string[] settings)
     {
-        var grpcPort = FreePort();
+        var grpcPort = port ?? FreePort();
         var httpPort = FreePort();
         var app = RotorHost.Build(
         [
@@ -47,9 +52,9 @@ internal sealed class TestHost : IAsyncDisposable
             "--Rotor:SlotGranularityMs=10",
             "--Logging:LogLevel:Default=Warning",
             .. settings
-        ]);
+        ], configure);
         await app.StartAsync();
-        return new TestHost(app, grpcPort, httpPort);
+        return new TestHost(app, grpcPort, httpPort) { Address = $"http://127.0.0.1:{grpcPort}" };
     }
 
     public async Task EnqueueAsync(string taskId, string payload, DateTimeOffset? scheduleAt = null) =>
@@ -74,7 +79,7 @@ internal sealed class TestHost : IAsyncDisposable
         Http.Dispose();
     }
 
-    private static int FreePort()
+    public static int FreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();

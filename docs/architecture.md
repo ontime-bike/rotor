@@ -138,6 +138,14 @@ Because partitions are self-contained, the core engine is identical in both mode
 - **Failover**: When a node dies, its leases expire; surviving nodes acquire the orphaned partitions, load each partition's latest snapshot + WAL tail from shared storage, and resume dispatching.
 - **Request routing**: Producers and consumers route by `hash(taskId) % N` to the owning node (or send to any node, which forwards internally over gRPC).
 
+**Implementation notes**
+- Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
+- Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
+- Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
+- Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on the same port. It has no authentication, so the port must stay private.
+- **Dispatch is not forwarded**: a consumer receives only tasks of the partitions owned by the node it is connected to, so every node needs consumers. `max_in_flight` applies per stream.
+- Distributed mode requires `AzureBlob` storage and a durability mode other than `None`.
+
 ---
 
 ## 8. Transport Abstraction (`ITaskDispatcher`)
@@ -185,11 +193,17 @@ Rotor.sln
     "SlotGranularityMs": 1000,
     "DefaultLeaseDurationMs": 30000,
     "Cluster": {
-      "Mode": "SingleNode" // "SingleNode" | "Distributed"
+      "Mode": "SingleNode", // "SingleNode" | "Distributed"
+      // Distributed only:
+      "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use
+      "NodeId": "", // generated when empty
+      "LeaseDurationSeconds": 15, // 15 to 60
+      "ConnectionString": "" // leases and node registry; defaults to Storage:ConnectionString
     },
     "Storage": {
       "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob"
-      "ConnectionString": "./data/rotor",
+      "ConnectionString": "./data/rotor", // a directory, or an Azure Storage connection string
+      "Container": "rotor", // AzureBlob only
       "SnapshotIntervalOps": 50000,
       "SnapshotIntervalSeconds": 60
     },
