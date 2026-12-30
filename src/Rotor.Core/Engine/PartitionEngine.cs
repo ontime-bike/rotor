@@ -42,6 +42,8 @@ public sealed class PartitionEngine : IAsyncDisposable
     private readonly List<Command> _pendingCommands = [];
     private readonly List<TaskDispatch> _pendingDispatches = [];
 
+    private Task<int>? _reservation;
+
     private Task _loop = Task.CompletedTask;
     private Task _pump = Task.CompletedTask;
     private Exception? _fault;
@@ -183,6 +185,37 @@ public sealed class PartitionEngine : IAsyncDisposable
             },
             cancellationToken);
     }
+
+    /// <summary>Restarts the lease of an in-flight task, keeping its version.</summary>
+    public Task<LeaseRenewal> RenewLeaseAsync(
+        string taskId,
+        long expectedVersion,
+        CancellationToken cancellationToken = default) =>
+        SubmitAsync(
+            () =>
+            {
+                if (!_tasks.TryGetValue(taskId, out var task))
+                {
+                    return new LeaseRenewal(RescheduleResult.NotFound);
+                }
+
+                if (task.Version != expectedVersion)
+                {
+                    return new LeaseRenewal(RescheduleResult.VersionMismatch);
+                }
+
+                if (task.State != TaskState.InFlight)
+                {
+                    return new LeaseRenewal(RescheduleResult.NotInFlight);
+                }
+
+                var expiresAt = Math.Max(task.LeaseExpiresAtUnixMs!.Value, Now + _options.DefaultLeaseDurationMs);
+
+                // Replays like a dispatch: same task and version, in flight until the new expiry.
+                Commit(WalEntryType.Dispatch, task with { LeaseExpiresAtUnixMs = expiresAt }, null);
+                return new LeaseRenewal(RescheduleResult.Accepted, expiresAt);
+            },
+            cancellationToken);
 
     private static RescheduleResult Rejected(RescheduleResult result)
     {
@@ -434,7 +467,10 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 using var delayCancellation = new CancellationTokenSource();
                 var delay = Task.Delay(TimeSpan.FromMilliseconds(NextWakeDelayMs()), _time, delayCancellation.Token);
-                if (await Task.WhenAny(incoming, delay) == incoming)
+                var woken = _reservation is null
+                    ? Task.WhenAny(incoming, delay)
+                    : Task.WhenAny(incoming, delay, _reservation);
+                if (await woken == incoming)
                 {
                     incoming = null;
                 }
@@ -456,6 +492,19 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
         finally
         {
+            // Only a fault leaves dispatches or a reservation behind.
+            Unreserve(_pendingDispatches.Count);
+            _ = _reservation?.ContinueWith(
+                reservation =>
+                {
+                    if (reservation.IsCompletedSuccessfully)
+                    {
+                        Unreserve(reservation.Result);
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
             _outbound.Writer.TryComplete();
         }
     }
@@ -492,8 +541,26 @@ public sealed class PartitionEngine : IAsyncDisposable
     private bool DispatchDue()
     {
         var now = Now;
-        var budget = _options.Durability.MaxBatchSize;
-        while (budget > 0 && _inFlight < _options.MaxInFlightPerPartition && _carousel.TryTakeDue(now, out var taskId))
+        if (_reservation is null)
+        {
+            var wanted = Math.Min(_options.Durability.MaxBatchSize, _options.MaxInFlightPerPartition - _inFlight);
+            if (wanted <= 0 || !(_carousel.NextScheduleAt <= now))
+            {
+                return false;
+            }
+
+            _reservation = _dispatcher.ReserveAsync(wanted, _dispatchCancellation.Token).AsTask();
+        }
+
+        if (!_reservation.IsCompleted)
+        {
+            return false;
+        }
+
+        var reserved = _reservation.GetAwaiter().GetResult();
+        _reservation = null;
+        var unused = reserved;
+        while (unused > 0 && _inFlight < _options.MaxInFlightPerPartition && _carousel.TryTakeDue(now, out var taskId))
         {
             var task = _tasks[taskId] with
             {
@@ -505,10 +572,19 @@ public sealed class PartitionEngine : IAsyncDisposable
             RotorMetrics.DispatchLag.Record(now - task.ScheduleAtUnixMs);
             _pendingDispatches.Add(new TaskDispatch(
                 taskId, task.Payload, task.ScheduleAtUnixMs, task.Version, task.LeaseExpiresAtUnixMs.Value));
-            budget--;
+            unused--;
         }
 
+        Unreserve(unused);
         return _inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt <= now;
+    }
+
+    private void Unreserve(int count)
+    {
+        if (count > 0)
+        {
+            _dispatcher.Unreserve(count);
+        }
     }
 
     private void Release()
@@ -566,7 +642,8 @@ public sealed class PartitionEngine : IAsyncDisposable
     {
         var now = Now;
         var wakeAt = now + MaxWaitMs;
-        if (_inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt is { } due)
+        // While a reservation is pending, its completion wakes the loop instead.
+        if (_reservation is null && _inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt is { } due)
         {
             wakeAt = Math.Min(wakeAt, due);
         }
@@ -600,6 +677,10 @@ public sealed class PartitionEngine : IAsyncDisposable
                     {
                         batch.Add(dispatch);
                     }
+                    else
+                    {
+                        Unreserve(1);
+                    }
                 }
 
                 if (batch.Count == 0)
@@ -626,6 +707,16 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+        }
+        finally
+        {
+            var unsent = 0;
+            while (reader.TryRead(out _))
+            {
+                unsent++;
+            }
+
+            Unreserve(unsent);
         }
     }
 

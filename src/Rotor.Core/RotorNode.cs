@@ -80,6 +80,10 @@ public sealed class RotorNode : IAsyncDisposable
         Partition(taskId).RescheduleAsync(
             taskId, expectedVersion, newScheduleAt.ToUnixTimeMilliseconds(), newPayload, cancellationToken);
 
+    public Task<LeaseRenewal> RenewLeaseAsync(
+        string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
+        Partition(taskId).RenewLeaseAsync(taskId, expectedVersion, cancellationToken);
+
     public Task<bool> DeleteAsync(string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
         Partition(taskId).DeleteAsync(taskId, expectedVersion, cancellationToken);
 

@@ -8,4 +8,8 @@
     <ProjectReference Include="..\Rotor.Core\Rotor.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rotor.Integration.Tests" />
+  </ItemGroup>
+
 </Project>

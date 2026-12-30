@@ -109,9 +109,7 @@ public sealed class GrpcTransportTests
         string[] settings =
         [
             "--Rotor:Storage:Provider=FileSystem",
-            $"--Rotor:Storage:ConnectionString={directory.FullName}",
-            // The task is leased before the restart even without a consumer.
-            "--Rotor:DefaultLeaseDurationMs=500"
+            $"--Rotor:Storage:ConnectionString={directory.FullName}"
         ];
         try
         {

@@ -60,7 +60,8 @@ public enum TaskState : byte
 3. **Reschedule**: Consumer submits `(taskId, expectedVersion, newScheduleAt, optionalNewPayload)`.
    - If `task.Version == expectedVersion` and `task.State == InFlight`: increments `Version` to `v + 1`, updates `ScheduleAt` (and `Payload` if provided), sets `State = Scheduled`, and inserts into the target slot.
    - If `expectedVersion` does not match: safely ignored (idempotent handling of duplicate/stale consumer responses).
-4. **Lease Expiry (Recovery)**: If an `InFlight` task is not rescheduled before `LeaseExpiresAtUnixMs`, the partition transitions it back to `Scheduled(v + 1)` in the current slot (at-least-once delivery; consumers must be idempotent on `(TaskId, Version)`).
+4. **Lease Expiry (Recovery)**: If an `InFlight` task is neither rescheduled nor renewed before `LeaseExpiresAtUnixMs`, the partition transitions it back to `Scheduled(v + 1)` in the current slot (at-least-once delivery; consumers must be idempotent on `(TaskId, Version)`).
+5. **Lease Renewal (Heartbeat)**: For work longer than the lease, the consumer renews `(taskId, expectedVersion)`, which sets `leaseExpiresAt = now + leaseDuration` without changing the version. There is no maximum total duration. Each renewal is logged as a `Dispatch` WAL entry, so it survives a restart (within the commit window in `CommitWindow` mode). Like a late reschedule, a renewal that arrives after expiry but before the expiry sweep is accepted.
 
 ---
 
@@ -73,12 +74,12 @@ Each partition maintains a `CarouselIndex` in memory:
 - **Occupied-slot index**: `PriorityQueue<long, long>` (min-heap of non-empty `slotId`s) paired with a `HashSet<long>` to prevent duplicate heap entries.
 
 ### Dispatch Loop
-On each tick (or immediately when a due task is inserted):
+On each tick (or immediately when a due task is inserted, or consumer capacity frees up):
 1. Compute `currentSlot = nowUnixMs / SlotGranularityMs`.
 2. While the min-heap's minimum `slotId <= currentSlot`:
    - Take the slot's tasks with `ScheduleAtUnixMs <= now`, oldest first; later tasks of the current slot stay until due.
    - Pop `slotId` once the slot is empty.
-   - Transition each task to `InFlight` and emit to `ITaskDispatcher`.
+   - Transition each task to `InFlight` and emit to `ITaskDispatcher`, up to the room reserved on it beforehand.
 
 ### Handling Past Rescheduling
 When a consumer reschedules a task with `newScheduleAt < now`:
@@ -142,6 +143,10 @@ Because partitions are self-contained, the core engine is identical in both mode
 ## 8. Transport Abstraction (`ITaskDispatcher`)
 
 Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
+
+Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers sharing a node compete for tasks. A partition first reserves room with `ReserveAsync` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a partition, not across them.
+
+Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get one `HeartbeatResult` per task. A renewed task keeps counting against `max_in_flight`; after a reconnect, the first heartbeat counts it against the new stream. A rejected heartbeat means the lease is lost. Stream liveness alone renews nothing.
 
 - **`Rotor.Transport.Grpc` (Primary)**: Direct bidirectional gRPC streaming between Rotor and consumers. Eliminates broker disk-persistence/ACK overhead in the hot path and maximizes throughput.
 - **`Rotor.Transport.RabbitMq` (Optional)**: Batched publishes and reschedule consumption for incremental migration from existing RabbitMQ-based consumers.

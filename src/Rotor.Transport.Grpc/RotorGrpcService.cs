@@ -78,6 +78,12 @@ public sealed class RotorGrpcService(
                         await pendingAcks.WaitAsync(closing.Token);
                         _ = AcknowledgeAsync(session, ack);
                     }
+
+                    foreach (var task in requestStream.Current.Heartbeat?.Tasks ?? [])
+                    {
+                        await pendingAcks.WaitAsync(closing.Token);
+                        _ = RenewAsync(session, task);
+                    }
                 }
 
                 // The client half-closed: deliver the results of the acks it already sent.
@@ -119,8 +125,46 @@ public sealed class RotorGrpcService(
         // A faulted or rejected ack no longer occupies the consumer either.
         dispatcher.Release(session, ack.TaskId, ack.Version);
         session.Responses.Writer.TryWrite(
-            new Outbound(null, new AckResult { TaskId = ack.TaskId, Version = ack.Version, Status = status }));
+            new Outbound(Result: new AckResult { TaskId = ack.TaskId, Version = ack.Version, Status = status }));
     }
+
+    private async Task RenewAsync(ConsumerSession session, TaskRef task)
+    {
+        var result = new HeartbeatResult { TaskId = task.TaskId, Version = task.Version, Status = AckStatus.Invalid };
+        if (task.TaskId.Length > 0)
+        {
+            // Runs up to the first await on the read loop, so acks read later release after this.
+            dispatcher.BeginRenew(session, task.TaskId, task.Version);
+            LeaseRenewal? outcome = null;
+            try
+            {
+                var renewal = await node().RenewLeaseAsync(task.TaskId, task.Version);
+                outcome = renewal;
+                result.Status = ToStatus(renewal.Result);
+                result.LeaseExpiresAtUnixMs = renewal.LeaseExpiresAtUnixMs ?? 0;
+            }
+            catch (Exception exception)
+            {
+                // The capacity stays held until the last known expiry.
+                logger.LogError(exception, "Heartbeat of task {TaskId} failed", task.TaskId);
+                result.Status = AckStatus.Error;
+            }
+            finally
+            {
+                dispatcher.CompleteRenew(session, task.TaskId, task.Version, outcome);
+            }
+        }
+
+        session.Responses.Writer.TryWrite(new Outbound(Heartbeat: result));
+    }
+
+    private static AckStatus ToStatus(RescheduleResult result) => result switch
+    {
+        RescheduleResult.Accepted => AckStatus.Accepted,
+        RescheduleResult.NotFound => AckStatus.NotFound,
+        RescheduleResult.VersionMismatch => AckStatus.VersionMismatch,
+        _ => AckStatus.NotInFlight
+    };
 
     private async Task<AckStatus> ApplyAsync(Ack ack)
     {
@@ -137,13 +181,7 @@ public sealed class RotorGrpcService(
                     ack.Version,
                     DateTimeOffset.FromUnixTimeMilliseconds(ack.Reschedule.ScheduleAtUnixMs),
                     ack.Reschedule.HasPayload ? ack.Reschedule.Payload.Memory : (ReadOnlyMemory<byte>?)null);
-                return result switch
-                {
-                    RescheduleResult.Accepted => AckStatus.Accepted,
-                    RescheduleResult.NotFound => AckStatus.NotFound,
-                    RescheduleResult.VersionMismatch => AckStatus.VersionMismatch,
-                    _ => AckStatus.NotInFlight
-                };
+                return ToStatus(result);
             case Ack.OutcomeOneofCase.Complete:
                 return await node().DeleteAsync(ack.TaskId, ack.Version) ? AckStatus.Accepted : AckStatus.VersionMismatch;
             default:
@@ -164,11 +202,11 @@ public sealed class RotorGrpcService(
             {
                 var response = new ConsumeResponse();
                 var bytes = 0;
-                while (response.Tasks.Count + response.Results.Count < MaxResponseItems
+                while (response.Tasks.Count + response.Results.Count + response.Heartbeats.Count < MaxResponseItems
                     && reader.TryPeek(out var item))
                 {
                     // A field tag, then the length-prefixed message. An item over the limit is sent alone.
-                    var size = 1 + CodedOutputStream.ComputeMessageSize((IMessage?)item.Task ?? item.Result!);
+                    var size = 1 + CodedOutputStream.ComputeMessageSize((IMessage?)item.Task ?? (IMessage?)item.Result ?? item.Heartbeat!);
                     if (bytes > 0 && bytes + size > MaxResponseBytes)
                     {
                         break;
@@ -183,6 +221,11 @@ public sealed class RotorGrpcService(
                             bytes += size;
                         }
                     }
+                    else if (item.Heartbeat is { } heartbeat)
+                    {
+                        response.Heartbeats.Add(heartbeat);
+                        bytes += size;
+                    }
                     else
                     {
                         response.Results.Add(item.Result);
@@ -190,15 +233,15 @@ public sealed class RotorGrpcService(
                     }
                 }
 
-                if (response.Tasks.Count + response.Results.Count == 0)
+                if (response.Tasks.Count + response.Results.Count + response.Heartbeats.Count == 0)
                 {
                     continue;
                 }
 
                 await responseStream.WriteAsync(response, closing.Token);
-                if (response.Results.Count > 0)
+                if (response.Results.Count + response.Heartbeats.Count is var written and > 0)
                 {
-                    pendingAcks.Release(response.Results.Count);
+                    pendingAcks.Release(written);
                 }
             }
         }
