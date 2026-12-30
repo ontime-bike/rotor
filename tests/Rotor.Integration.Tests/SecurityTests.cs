@@ -146,7 +146,7 @@ public sealed class SecurityTests : IDisposable
                 CertificatePath = certificate,
                 KeyPath = key
             });
-            await ExpectAsync(StatusCode.Unavailable, () => AckAsync(new ClusterClient(rejected)));
+            await ExpectRefusedAsync(() => AckAsync(new ClusterClient(rejected)));
 
             using var rejectedClient = Connect(a.Address.Replace("http:", "https:"), new ClusterCredentials
             {
@@ -155,7 +155,7 @@ public sealed class SecurityTests : IDisposable
                 CertificatePath = certificate,
                 KeyPath = key
             });
-            await ExpectAsync(StatusCode.Unavailable, () => EnqueueAsync(new Client(rejectedClient), "task"));
+            await ExpectRefusedAsync(() => EnqueueAsync(new Client(rejectedClient), "task"));
         }
     }
 
@@ -232,7 +232,7 @@ public sealed class SecurityTests : IDisposable
         var caPath = Path.Combine(_directory, "ca.crt");
 
         using var anonymous = Connect(internalAddress, new ClusterCredentials { CaPath = caPath });
-        await ExpectAsync(StatusCode.Unavailable, () => AckAsync(new ClusterClient(anonymous)));
+        await ExpectRefusedAsync(() => AckAsync(new ClusterClient(anonymous)));
 
         using var known = Connect(internalAddress, new ClusterCredentials
         {
@@ -276,6 +276,12 @@ public sealed class SecurityTests : IDisposable
 
     private static async Task ExpectAsync(StatusCode status, Func<Task> call) =>
         Assert.Equal(status, (await Assert.ThrowsAsync<RpcException>(call)).StatusCode);
+
+    // The status of a refused certificate depends on when the alert arrives.
+    private static async Task ExpectRefusedAsync(Func<Task> call) =>
+        Assert.Contains(
+            (await Assert.ThrowsAsync<RpcException>(call)).StatusCode,
+            new[] { StatusCode.Unavailable, StatusCode.Internal });
 
     private static async Task EventuallyAsync(Func<bool> condition)
     {
