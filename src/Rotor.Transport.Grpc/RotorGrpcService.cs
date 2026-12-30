@@ -135,18 +135,23 @@ public sealed class RotorGrpcService(
         {
             // Runs up to the first await on the read loop, so acks read later release after this.
             dispatcher.BeginRenew(session, task.TaskId, task.Version);
+            LeaseRenewal? outcome = null;
             try
             {
                 var renewal = await node().RenewLeaseAsync(task.TaskId, task.Version);
+                outcome = renewal;
                 result.Status = ToStatus(renewal.Result);
                 result.LeaseExpiresAtUnixMs = renewal.LeaseExpiresAtUnixMs ?? 0;
-                dispatcher.CompleteRenew(session, task.TaskId, task.Version, renewal.LeaseExpiresAtUnixMs);
             }
             catch (Exception exception)
             {
                 // The capacity stays held until the last known expiry.
                 logger.LogError(exception, "Heartbeat of task {TaskId} failed", task.TaskId);
                 result.Status = AckStatus.Error;
+            }
+            finally
+            {
+                dispatcher.CompleteRenew(session, task.TaskId, task.Version, outcome);
             }
         }
 

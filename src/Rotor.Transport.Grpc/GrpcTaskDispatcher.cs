@@ -164,36 +164,50 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     {
         lock (_gate)
         {
-            session.Renewing.Add((taskId, version));
+            var key = (taskId, version);
+            session.Renewing[key] = session.Renewing.GetValueOrDefault(key) + 1;
         }
     }
 
     /// <summary>
-    /// Keeps the capacity held until the new expiry, or frees it if the renewal was rejected (null). A task renewed
-    /// after a reconnect counts against the new stream.
+    /// Ends one <see cref="BeginRenew"/>. An accepted renewal keeps the capacity held until the new expiry, a rejected
+    /// one frees it, and null means the outcome is unknown. A task renewed after a reconnect counts against the new
+    /// stream.
     /// </summary>
-    internal void CompleteRenew(ConsumerSession session, string taskId, long version, long? expiresAt)
+    internal void CompleteRenew(ConsumerSession session, string taskId, long version, LeaseRenewal? renewal)
     {
         lock (_gate)
         {
             var key = (taskId, version);
-            if (!session.Renewing.Contains(key))
+            if (!session.Renewing.TryGetValue(key, out var pending))
             {
                 return;
             }
 
-            if (expiresAt is { } renewed)
-            {
-                session.Outstanding[key] = Math.Max(renewed, session.Outstanding.GetValueOrDefault(key));
-                session.Expiries.Enqueue(key, renewed);
-            }
-            else
+            if (renewal is { Result: not RescheduleResult.Accepted })
             {
                 session.Renewing.Remove(key);
                 if (session.Outstanding.Remove(key))
                 {
                     Signal();
                 }
+
+                return;
+            }
+
+            if (pending == 1)
+            {
+                session.Renewing.Remove(key);
+            }
+            else
+            {
+                session.Renewing[key] = pending - 1;
+            }
+
+            if (renewal is { LeaseExpiresAtUnixMs: { } renewed })
+            {
+                session.Outstanding[key] = Math.Max(renewed, session.Outstanding.GetValueOrDefault(key));
+                session.Expiries.Enqueue(key, renewed);
             }
         }
     }
@@ -308,8 +322,8 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
     /// <summary>Lease expiry of each delivery holding capacity; 0 until the writer takes it.</summary>
     public Dictionary<(string TaskId, long Version), long> Outstanding { get; } = [];
 
-    /// <summary>Deliveries with a heartbeat that no acknowledgment has overtaken.</summary>
-    public HashSet<(string TaskId, long Version)> Renewing { get; } = [];
+    /// <summary>Pending heartbeats per delivery that no acknowledgment has overtaken.</summary>
+    public Dictionary<(string TaskId, long Version), int> Renewing { get; } = [];
 
     public PriorityQueue<(string TaskId, long Version), long> Expiries { get; } = new();
 
