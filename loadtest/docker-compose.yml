@@ -2,6 +2,7 @@ name: rotor-loadtest
 
 x-load: &load
   ROTOR_ADDRESS: http://rotor:8080
+  ROTOR_TOKEN: ${ROTOR_CLIENT_TOKEN:-}
   TASKS: ${TASKS:-10000}
   PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
   PREFETCH: ${PREFETCH:-2000}
@@ -19,6 +20,7 @@ services:
       Rotor__Storage__Provider: ${ROTOR_STORAGE:-FileSystem}
       Rotor__Storage__ConnectionString: /data
       Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
+      Rotor__Security__Client__Token: ${ROTOR_CLIENT_TOKEN:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
       OTEL_METRIC_EXPORT_INTERVAL: "5000"

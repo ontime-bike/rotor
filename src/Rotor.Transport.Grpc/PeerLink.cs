@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Microsoft.Extensions.Logging;
 using Rotor.Transport.Grpc.Cluster.V1;
 
 namespace Rotor.Transport.Grpc;
@@ -13,21 +14,16 @@ internal sealed class PeerLink : IDisposable
     private readonly Channel<RelayRequest> _outgoing = Channel.CreateUnbounded<RelayRequest>();
     private readonly CancellationTokenSource _closing = new();
     private readonly GrpcChannel _channel;
+    private readonly string _address;
+    private readonly ILogger? _logger;
     private long _lastId;
     private bool _broken;
 
-    public PeerLink(string address)
+    public PeerLink(string address, ClusterConnector connector, ILogger? logger)
     {
-        // Pings notice a node that vanished without closing the connection.
-        _channel = GrpcChannel.ForAddress(address, new GrpcChannelOptions
-        {
-            HttpHandler = new SocketsHttpHandler
-            {
-                KeepAlivePingDelay = TimeSpan.FromSeconds(10),
-                KeepAlivePingTimeout = TimeSpan.FromSeconds(10)
-            },
-            DisposeHttpClient = true
-        });
+        _address = address;
+        _logger = logger;
+        _channel = connector.Connect(address);
         var call = new Cluster.V1.RotorCluster.RotorClusterClient(_channel).Relay(cancellationToken: _closing.Token);
         _ = RunAsync(call);
     }
@@ -108,6 +104,10 @@ internal sealed class PeerLink : IDisposable
             or OperationCanceledException or InvalidOperationException or ObjectDisposedException)
         {
             // Whoever still needs the node opens a new link.
+            if (!_closing.IsCancellationRequested)
+            {
+                _logger?.LogWarning(exception, "The relay to {Address} broke", _address);
+            }
         }
         finally
         {

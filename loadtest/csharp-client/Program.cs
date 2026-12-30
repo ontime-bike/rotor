@@ -30,6 +30,12 @@ Console.CancelKeyPress += (_, e) =>
 
 using var channel = GrpcChannel.ForAddress(address);
 var client = new Rotor.Transport.Grpc.V1.Rotor.RotorClient(channel);
+var headers = new Metadata();
+if (Setting("ROTOR_TOKEN", "") is { Length: > 0 } token)
+{
+    headers.Add("authorization", $"Bearer {token}");
+}
+
 long received = 0, accepted = 0, rejected = 0;
 
 var reporting = ReportAsync();
@@ -74,7 +80,7 @@ async Task SeedAsync()
         var size = 1 + CodedOutputStream.ComputeMessageSize(task);
         if (request.Tasks.Count == 500 || (bytes > 0 && bytes + size > 2 * 1024 * 1024))
         {
-            await client.EnqueueAsync(request, cancellationToken: stop.Token);
+            await client.EnqueueAsync(request, headers, cancellationToken: stop.Token);
             request = new EnqueueRequest();
             bytes = 0;
         }
@@ -85,7 +91,7 @@ async Task SeedAsync()
 
     if (request.Tasks.Count > 0)
     {
-        await client.EnqueueAsync(request, cancellationToken: stop.Token);
+        await client.EnqueueAsync(request, headers, cancellationToken: stop.Token);
     }
 
     Console.WriteLine($"Seeded {taskCount} tasks.");
@@ -94,7 +100,7 @@ async Task SeedAsync()
 async Task ConsumeAsync()
 {
     using var session = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-    using var call = client.Consume(cancellationToken: session.Token);
+    using var call = client.Consume(headers, cancellationToken: session.Token);
     await call.RequestStream.WriteAsync(new ConsumeRequest
     {
         Subscribe = new Subscribe { Consumer = name, MaxInFlight = prefetch }

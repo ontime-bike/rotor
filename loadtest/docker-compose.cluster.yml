@@ -3,6 +3,7 @@ name: rotor-loadtest-cluster
 
 x-load: &load
   ROTOR_ADDRESS: http://envoy:8080
+  ROTOR_TOKEN: ${ROTOR_CLIENT_TOKEN:-loadtest-client-token}
   TASKS: ${TASKS:-10000}
   PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
   PREFETCH: ${PREFETCH:-2000}
@@ -17,6 +18,8 @@ x-rotor-env: &rotor-env
   Rotor__Storage__Provider: AzureBlob
   Rotor__Storage__ConnectionString: DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=;BlobEndpoint=http://azurite:10000/rotor;
   Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
+  Rotor__Security__Client__Token: ${ROTOR_CLIENT_TOKEN:-loadtest-client-token}
+  Rotor__Security__Cluster__Token: ${ROTOR_CLUSTER_TOKEN:-loadtest-cluster-token}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   OTEL_METRIC_EXPORT_INTERVAL: "5000"
@@ -51,7 +54,7 @@ services:
     environment:
       <<: *rotor-env
       Rotor__Cluster__NodeId: rotor-1
-      Rotor__Cluster__AdvertisedAddress: http://rotor-1:8080
+      Rotor__Cluster__AdvertisedAddress: http://rotor-1:8082
       OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-1
 
   rotor-2:
@@ -59,7 +62,7 @@ services:
     environment:
       <<: *rotor-env
       Rotor__Cluster__NodeId: rotor-2
-      Rotor__Cluster__AdvertisedAddress: http://rotor-2:8080
+      Rotor__Cluster__AdvertisedAddress: http://rotor-2:8082
       OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-2
 
   rotor-3:
@@ -67,7 +70,7 @@ services:
     environment:
       <<: *rotor-env
       Rotor__Cluster__NodeId: rotor-3
-      Rotor__Cluster__AdvertisedAddress: http://rotor-3:8080
+      Rotor__Cluster__AdvertisedAddress: http://rotor-3:8082
       OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-3
 
   envoy:
