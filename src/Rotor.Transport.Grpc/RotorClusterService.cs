@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Microsoft.Extensions.Hosting;
 using Rotor.Core;
 using Rotor.Core.Cluster;
 using Rotor.Transport.Grpc.Cluster.V1;
@@ -7,8 +8,22 @@ using Rotor.Transport.Grpc.V1;
 namespace Rotor.Transport.Grpc;
 
 /// <summary>Serves the requests other nodes forward to this one.</summary>
-public sealed class RotorClusterService(Func<RotorNode> node) : Cluster.V1.RotorCluster.RotorClusterBase
+public sealed class RotorClusterService(
+    Func<RotorNode> node,
+    GrpcTaskDispatcher dispatcher,
+    IHostApplicationLifetime lifetime) : Cluster.V1.RotorCluster.RotorClusterBase
 {
+    public override async Task Relay(
+        IAsyncStreamReader<RelayRequest> requestStream,
+        IServerStreamWriter<CapacityGrant> responseStream,
+        ServerCallContext context)
+    {
+        // Streams never end on their own, so they must close for the server to shut down.
+        using var closing = CancellationTokenSource.CreateLinkedTokenSource(
+            context.CancellationToken, lifetime.ApplicationStopping);
+        await new RelaySession(dispatcher, closing).RunAsync(requestStream, responseStream);
+    }
+
     public override async Task<ClusterEnqueueResponse> Enqueue(EnqueueRequest request, ServerCallContext context)
     {
         var created = await Task.WhenAll(request.Tasks.Select(

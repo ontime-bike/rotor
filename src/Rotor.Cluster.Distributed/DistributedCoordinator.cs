@@ -27,6 +27,9 @@ public sealed class DistributedCoordinator(
     private readonly ConcurrentDictionary<int, Held> _held = new();
     private readonly ConcurrentDictionary<Task, bool> _closingLost = new();
     private volatile IReadOnlyDictionary<int, ClusterNode> _owners = new Dictionary<int, ClusterNode>();
+    private volatile IReadOnlyList<string> _peers = [];
+
+    public IReadOnlyList<string> Peers => _peers;
 
     private TimeSpan Interval => options.Interval ?? options.LeaseDuration / 3;
 
@@ -49,8 +52,7 @@ public sealed class DistributedCoordinator(
         var renewal = RepeatAsync(token => RenewAsync(host, token), renewing.Token);
 
         // The node also stays listed while a rebalance is busy recovering partitions.
-        var heartbeat = RepeatAsync(
-            token => store.HeartbeatAsync(options.Node, options.LeaseDuration, token).AsTask(), renewing.Token);
+        var heartbeat = RepeatAsync(HeartbeatAsync, renewing.Token);
         try
         {
             await RepeatAsync(token => RebalanceAsync(host, partitionCount, token), cancellationToken);
@@ -71,6 +73,13 @@ public sealed class DistributedCoordinator(
                 logger.LogWarning(exception, "Could not unregister node {NodeId}", options.Node.Id);
             }
         }
+    }
+
+    private async Task<IReadOnlyList<ClusterNode>> HeartbeatAsync(CancellationToken cancellationToken)
+    {
+        var live = await store.HeartbeatAsync(options.Node, options.LeaseDuration, cancellationToken);
+        _peers = live.Where(n => n.Id != options.Node.Id).Select(n => n.Address).ToArray();
+        return live;
     }
 
     private async Task RepeatAsync(Func<CancellationToken, Task> step, CancellationToken cancellationToken)
@@ -140,7 +149,7 @@ public sealed class DistributedCoordinator(
             await GiveUpAsync(host, partitionId);
         }
 
-        var live = await store.HeartbeatAsync(options.Node, options.LeaseDuration, cancellationToken);
+        var live = await HeartbeatAsync(cancellationToken);
         var ids = live.Select(n => n.Id).Append(options.Node.Id).Distinct().Order(StringComparer.Ordinal).ToList();
         var share = partitionCount / ids.Count
             + (ids.IndexOf(options.Node.Id) < partitionCount % ids.Count ? 1 : 0);

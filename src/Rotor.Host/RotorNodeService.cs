@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Rotor.Core;
 using Rotor.Core.Cluster;
+using Rotor.Core.Dispatch;
 using Rotor.Core.Storage;
 using Rotor.Transport.Grpc;
 
@@ -11,7 +12,7 @@ public sealed class RotorNodeService(
     RotorOptions options,
     IRotorStorage storage,
     IPartitionCoordinator coordinator,
-    GrpcTaskDispatcher dispatcher,
+    ITaskDispatcher dispatcher,
     TimeProvider time,
     ILogger<RotorNode> logger) : IHostedService
 {

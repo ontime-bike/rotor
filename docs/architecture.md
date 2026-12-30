@@ -143,7 +143,9 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
 - Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on the same port. It has no authentication, so the port must stay private.
-- **Dispatch is not forwarded**: a consumer receives only tasks of the partitions owned by the node it is connected to, so every node needs consumers. `max_in_flight` applies per stream.
+- **Consumers connect to any node**, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room on its own node's consumers first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
+  - Consumers on the owner's node are preferred, so competing consumers on different nodes are not loaded evenly until the nearer ones are full. A new node is asked within a lease renewal interval.
+  - If a relay breaks, or a consumer's node leaves, the tasks on the way are redelivered when their leases expire. Lease expiry is an absolute time, so node clocks must be synchronized.
 - Distributed mode requires `AzureBlob` storage and a durability mode other than `None`.
 
 ---
@@ -152,7 +154,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 
 Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
 
-Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers sharing a node compete for tasks. A partition first reserves room with `ReserveAsync` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a partition, not across them.
+Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers compete for tasks, across nodes in multi-node mode (§7). A partition first reserves room with `ReserveAsync` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a partition, not across them.
 
 Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get one `HeartbeatResult` per task. A renewed task keeps counting against `max_in_flight`; after a reconnect, the first heartbeat counts it against the new stream. A rejected heartbeat means the lease is lost. Stream liveness alone renews nothing.
 
@@ -237,4 +239,4 @@ Expose OpenTelemetry metrics and structured logs per partition:
 
 1. **Phase 1 — Core & Single-Node**: `Rotor.Core` (`CarouselIndex`, `PartitionEngine`, WAL/snapshot framing), `Rotor.Storage.Memory`, `Rotor.Storage.FileSystem`, `Rotor.Cluster.SingleNode`, unit/recovery tests, and throughput benchmarks.
 2. **Phase 2 — Transport & Host**: `Rotor.Host`, `Rotor.Transport.Grpc` (primary high-throughput streaming transport), optional `Rotor.Transport.RabbitMq` adapter, and OpenTelemetry metrics.
-3. **Phase 3 — Multi-Node & Blob**: `Rotor.Storage.AzureBlob`, `Rotor.Cluster.Distributed` (leases + fencing tokens), and internal gRPC forwarding.
+3. **Phase 3 — Multi-Node & Blob**: `Rotor.Storage.AzureBlob`, `Rotor.Cluster.Distributed` (leases + fencing tokens), and internal gRPC forwarding of requests and dispatch.

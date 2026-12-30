@@ -5,6 +5,7 @@ using Rotor.Cluster.Distributed;
 using Rotor.Cluster.SingleNode;
 using Rotor.Core;
 using Rotor.Core.Cluster;
+using Rotor.Core.Dispatch;
 using Rotor.Transport.Grpc;
 
 namespace Rotor.Host;
@@ -25,6 +26,13 @@ public static class RotorHost
         if (distributed)
         {
             AddDistributed(builder.Services, cluster, storageSection);
+
+            // Frees the room held for a node that vanished without closing its connection.
+            builder.WebHost.ConfigureKestrel(kestrel =>
+            {
+                kestrel.Limits.Http2.KeepAlivePingDelay = TimeSpan.FromSeconds(10);
+                kestrel.Limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(10);
+            });
         }
         else
         {
@@ -34,10 +42,21 @@ public static class RotorHost
         builder.Services.AddSingleton(services => new RotorRouter(
             services.GetRequiredService<Func<RotorNode>>(), services.GetService<IPartitionLocator>()));
         builder.Services.AddSingleton<GrpcTaskDispatcher>();
+        if (distributed)
+        {
+            builder.Services.AddSingleton<ITaskDispatcher, ClusterTaskDispatcher>();
+        }
+        else
+        {
+            builder.Services.AddSingleton<ITaskDispatcher>(services => services.GetRequiredService<GrpcTaskDispatcher>());
+        }
+
         builder.Services.AddSingleton<RotorNodeService>();
         builder.Services.AddSingleton<Func<RotorNode>>(services => () => services.GetRequiredService<RotorNodeService>().Node);
         builder.Services.AddHostedService(services => services.GetRequiredService<RotorNodeService>());
-        builder.Services.AddGrpc();
+        // A relayed task is a little larger than the request that enqueued it, which may be at the default limit.
+        builder.Services.AddGrpc()
+            .AddServiceOptions<RotorClusterService>(grpc => grpc.MaxReceiveMessageSize = 8 * 1024 * 1024);
         builder.Services.AddGrpcHealthChecks().AddCheck<RotorHealthCheck>("rotor", tags: ["ready"]);
 
         // Exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set.

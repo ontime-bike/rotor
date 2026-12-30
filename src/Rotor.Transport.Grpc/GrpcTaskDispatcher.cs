@@ -19,7 +19,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
 
     private readonly Lock _gate = new();
     private readonly List<ConsumerSession> _sessions = [];
-    private readonly Queue<(TaskCompletionSource<int> Granted, int Max)> _waiting = new();
+    private readonly LinkedList<(TaskCompletionSource<int> Granted, int Max)> _waiting = new();
     private readonly TimeProvider _time;
     private readonly ITimer _expiryTimer;
     private int _reserved;
@@ -48,13 +48,24 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
         var granted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<(TaskCompletionSource<int>, int)> waiter;
         lock (_gate)
         {
-            _waiting.Enqueue((granted, max));
+            waiter = _waiting.AddLast((granted, max));
             Grant();
         }
 
-        using var registration = cancellationToken.Register(() => granted.TrySetCanceled(cancellationToken));
+        using var registration = cancellationToken.Register(() =>
+        {
+            lock (_gate)
+            {
+                if (granted.TrySetCanceled(cancellationToken) && waiter.List is not null)
+                {
+                    _waiting.Remove(waiter);
+                    Grant();
+                }
+            }
+        });
         return await granted.Task;
     }
 
@@ -79,27 +90,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 Task capacityChanged;
                 lock (_gate)
                 {
-                    var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
-                    for (; index < batch.Count; index++)
-                    {
-                        var dispatch = batch[index];
-
-                        // An expired attempt is redelivered by the lease sweep.
-                        if (dispatch.LeaseExpiresAtUnixMs <= now)
-                        {
-                            Consume(1);
-                            Grant();
-                        }
-                        else if (TrySend(dispatch, now))
-                        {
-                            Consume(1);
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-
+                    index = SendAvailable(batch, index);
                     if (index == batch.Count)
                     {
                         return;
@@ -119,6 +110,18 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
             {
                 Unreserve(batch.Count - index);
             }
+        }
+    }
+
+    /// <summary>
+    /// Sends what the consumers have room for now and returns how much of the batch that was. The slots of the rest
+    /// stay reserved.
+    /// </summary>
+    internal int DispatchAvailable(IReadOnlyList<TaskDispatch> batch)
+    {
+        lock (_gate)
+        {
+            return SendAvailable(batch, 0);
         }
     }
 
@@ -247,6 +250,32 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         }
     }
 
+    private int SendAvailable(IReadOnlyList<TaskDispatch> batch, int index)
+    {
+        var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        for (; index < batch.Count; index++)
+        {
+            var dispatch = batch[index];
+
+            // An expired attempt is redelivered by the lease sweep.
+            if (dispatch.LeaseExpiresAtUnixMs <= now)
+            {
+                Consume(1);
+                Grant();
+            }
+            else if (TrySend(dispatch, now))
+            {
+                Consume(1);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return index;
+    }
+
     private bool TrySend(TaskDispatch dispatch, long now)
     {
         for (var i = 0; i < _sessions.Count; i++)
@@ -282,7 +311,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     /// <summary>Hands free capacity that is not yet reserved to the longest waiting partitions.</summary>
     private void Grant()
     {
-        while (_waiting.TryPeek(out var next))
+        while (_waiting.First?.Value is { } next)
         {
             if (!next.Granted.Task.IsCompleted)
             {
@@ -305,7 +334,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 }
             }
 
-            _waiting.Dequeue();
+            _waiting.RemoveFirst();
         }
     }
 

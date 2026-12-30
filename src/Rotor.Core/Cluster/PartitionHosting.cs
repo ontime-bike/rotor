@@ -18,6 +18,9 @@ public interface IPartitionLocator
     /// <summary>Null while no owner is known.</summary>
     string? AddressOf(int partitionId);
 
+    /// <summary>The addresses of the other live nodes.</summary>
+    IReadOnlyList<string> Peers { get; }
+
     Task RefreshAsync(CancellationToken cancellationToken);
 }
 
