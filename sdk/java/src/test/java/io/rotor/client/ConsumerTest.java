@@ -171,6 +171,30 @@ class ConsumerTest {
     }
 
     @Test
+    void doesNotAcknowledgeATaskWhoseLeaseRanOut() throws Exception {
+        CompletableFuture<Void> expired = new CompletableFuture<>();
+        client.consume("q", (task, context) -> {
+            if (task.id().equals("a")) {
+                try {
+                    Thread.sleep(20_000);
+                } catch (InterruptedException e) {
+                    expired.complete(null);
+                }
+            }
+            return TaskResult.complete();
+        }, fast());
+        FakeServer.Stream stream = server.nextStream();
+        stream.next();
+        stream.deliver("a", 300);
+        expired.get(10, TimeUnit.SECONDS);
+        // Long enough for the result of "a" to be handled first.
+        Thread.sleep(200);
+        stream.deliver("b", 30_000);
+
+        assertEquals("b", stream.next(ACKS).getAcks().getAcks(0).getTaskId());
+    }
+
+    @Test
     void givesUpWhenTheServerRefuses() throws Exception {
         RotorConsumer consumer = client.consume("q", (task, context) -> TaskResult.complete());
         server.nextStream().fail(Status.UNAUTHENTICATED);

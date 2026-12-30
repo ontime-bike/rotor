@@ -279,7 +279,8 @@ public final class RotorConsumer implements AutoCloseable {
             // Not there if the lease was lost.
             if (running.remove(task.id(), state)) {
                 state.stopExpiry();
-                if (result != null) {
+                // A handler told its lease ran out has no say in the task any more.
+                if (result != null && !state.isCancelled()) {
                     acks.put(new AckKey(task.id(), task.version()), new PendingAck(result));
                 }
             }
