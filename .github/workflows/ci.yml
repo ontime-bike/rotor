@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # With ROTOR_TEST_AZURITE set, a missing Azurite fails the Azure Blob tests instead of skipping them.
+      - name: Start Azurite
+        run: |
+          key=$(openssl rand -base64 64 | tr -d '\n')
+          docker run -d -p 127.0.0.1:10000:10000 -e AZURITE_ACCOUNTS="rotor:$key" \
+            mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
+          curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000
+          echo "ROTOR_TEST_AZURITE=DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/rotor;" >> "$GITHUB_ENV"
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build
+
+  java-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - run: mvn -B -q package
+        working-directory: loadtest/java-client

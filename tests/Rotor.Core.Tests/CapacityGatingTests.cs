@@ -53,10 +53,9 @@ public sealed class CapacityGatingTests
         await node.DeleteAsync("a", 1);
 
         dispatcher.Grant(3);
-        await node.GetStatsAsync();
-        await node.GetStatsAsync();
 
-        Assert.Equal(3, dispatcher.Unreserved);
+        // The partition hears of the grant on another thread, so no command can be ordered after it.
+        Assert.True(SpinWait.SpinUntil(() => dispatcher.Unreserved == 3, TimeSpan.FromSeconds(10)));
         Assert.True(dispatcher.Inner.IsEmpty);
     }
 
