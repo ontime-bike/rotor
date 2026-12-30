@@ -45,12 +45,11 @@ public sealed class DistributedCoordinator(
     public async Task RunAsync(IPartitionHost host, int partitionCount, CancellationToken cancellationToken)
     {
         using var renewing = new CancellationTokenSource();
+        var renewal = RepeatAsync(token => RenewAsync(host, token), renewing.Token);
+
         // The node also stays listed while a rebalance is busy recovering partitions.
-        var renewal = RepeatAsync(
-            token => Task.WhenAll(
-                RenewAsync(host, token),
-                store.HeartbeatAsync(options.Node, options.LeaseDuration, token).AsTask()),
-            renewing.Token);
+        var heartbeat = RepeatAsync(
+            token => store.HeartbeatAsync(options.Node, options.LeaseDuration, token).AsTask(), renewing.Token);
         try
         {
             await RepeatAsync(token => RebalanceAsync(host, partitionCount, token), cancellationToken);
@@ -60,7 +59,7 @@ public sealed class DistributedCoordinator(
             // Leases stay renewed until each partition has flushed.
             await Task.WhenAll(_held.Keys.ToArray().Select(id => GiveUpAsync(host, id)));
             await renewing.CancelAsync();
-            await renewal;
+            await Task.WhenAll(renewal, heartbeat);
             try
             {
                 await store.RemoveNodeAsync(options.Node.Id, CancellationToken.None);

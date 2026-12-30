@@ -121,6 +121,23 @@ public sealed class ClusterTests
         Assert.Equal(TaskState.Scheduled, (await a.Node.GetAsync(id))!.State);
     }
 
+    [Fact]
+    public async Task ASlowHeartbeatDoesNotStopLeaseRenewal()
+    {
+        var link = new CuttableClusterStore(_cluster);
+        await using var a = await StartNodeAsync("a", link);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+
+        link.HangHeartbeats = true;
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        var other = new ClusterNode("other", "http://other");
+        for (var i = 0; i < Partitions; i++)
+        {
+            Assert.Null(await _cluster.TryAcquireAsync(i, other, TimeSpan.FromSeconds(2), default));
+        }
+    }
+
     [AzuriteFact]
     public async Task HostsShareAzureBlobStorageAndHandOver()
     {
@@ -175,13 +192,21 @@ public sealed class ClusterTests
     private sealed class CuttableClusterStore(IClusterStore inner) : IClusterStore
     {
         public volatile bool IsCut;
+        public volatile bool HangHeartbeats;
 
         public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
             inner.InitializeAsync(partitionCount, cancellationToken);
 
-        public ValueTask<IReadOnlyList<ClusterNode>> HeartbeatAsync(
-            ClusterNode self, TimeSpan ttl, CancellationToken cancellationToken) =>
-            Check().HeartbeatAsync(self, ttl, cancellationToken);
+        public async ValueTask<IReadOnlyList<ClusterNode>> HeartbeatAsync(
+            ClusterNode self, TimeSpan ttl, CancellationToken cancellationToken)
+        {
+            if (HangHeartbeats)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return await Check().HeartbeatAsync(self, ttl, cancellationToken);
+        }
 
         public ValueTask RemoveNodeAsync(string nodeId, CancellationToken cancellationToken) =>
             Check().RemoveNodeAsync(nodeId, cancellationToken);
