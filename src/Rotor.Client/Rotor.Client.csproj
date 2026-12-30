@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+    <!-- Internal, so that the generated types do not clash with the server's in a process that has both. -->
+    <Protobuf Include="..\Rotor.Transport.Grpc\Protos\rotor.proto" ProtoRoot="..\Rotor.Transport.Grpc\Protos" GrpcServices="Client" Access="Internal" />
+  </ItemGroup>
+
+</Project>

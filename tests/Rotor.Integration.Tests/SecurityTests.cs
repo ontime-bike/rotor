@@ -4,12 +4,13 @@ using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.Extensions.DependencyInjection;
+using Rotor.Client;
 using Rotor.Cluster.Distributed;
 using Rotor.Core.Cluster;
 using Rotor.Core.Storage;
 using Rotor.Transport.Grpc;
 using Rotor.Transport.Grpc.V1;
-using Client = Rotor.Transport.Grpc.V1.Rotor.RotorClient;
+using GrpcClient = Rotor.Transport.Grpc.V1.Rotor.RotorClient;
 using ClusterClient = Rotor.Transport.Grpc.Cluster.V1.RotorCluster.RotorClusterClient;
 
 namespace Rotor.Integration.Tests;
@@ -33,7 +34,7 @@ public sealed class SecurityTests : IDisposable
         using var internalChannel = GrpcChannel.ForAddress(internalAddress);
 
         await ExpectAsync(StatusCode.Unimplemented, () => AckAsync(new ClusterClient(node.Channel)));
-        await ExpectAsync(StatusCode.Unimplemented, () => EnqueueAsync(new Client(internalChannel), "task"));
+        await ExpectAsync(StatusCode.Unimplemented, () => EnqueueAsync(new GrpcClient(internalChannel), "task"));
         await AckAsync(new ClusterClient(internalChannel));
     }
 
@@ -45,7 +46,7 @@ public sealed class SecurityTests : IDisposable
         foreach (var token in new[] { null, "wrong", ClusterToken })
         {
             using var channel = Connect(host.Address, new ClusterCredentials { Token = token });
-            var client = new Client(channel);
+            var client = new GrpcClient(channel);
             await ExpectAsync(StatusCode.Unauthenticated, () => EnqueueAsync(client, "task"));
             await ExpectAsync(StatusCode.Unauthenticated, async () =>
             {
@@ -55,7 +56,7 @@ public sealed class SecurityTests : IDisposable
         }
 
         using var authorized = Connect(host.Address, new ClusterCredentials { Token = ClientToken });
-        await EnqueueAsync(new Client(authorized), "task");
+        await EnqueueAsync(new GrpcClient(authorized), "task");
     }
 
     [Theory]
@@ -144,7 +145,7 @@ public sealed class SecurityTests : IDisposable
             KeyPath = server.Key
         };
         using var channel = Connect(a.Address.Replace("http:", "https:"), credentials);
-        var client = new Client(channel);
+        var client = new GrpcClient(channel);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         using var consumer = client.Consume(cancellationToken: deadline.Token);
         await consumer.RequestStream.WriteAsync(new ConsumeRequest
@@ -183,7 +184,7 @@ public sealed class SecurityTests : IDisposable
                 CertificatePath = certificate,
                 KeyPath = key
             });
-            await ExpectRefusedAsync(() => EnqueueAsync(new Client(rejectedClient), "task"));
+            await ExpectRefusedAsync(() => EnqueueAsync(new GrpcClient(rejectedClient), "task"));
         }
     }
 
@@ -271,6 +272,50 @@ public sealed class SecurityTests : IDisposable
         await AckAsync(new ClusterClient(known));
     }
 
+    [Fact]
+    public async Task TheClientSdkAuthenticatesOverMutualTls()
+    {
+        var ca = CreateAuthority("ca");
+        var server = Issue(ca, "node");
+        var caPath = Path.Combine(_directory, "ca.crt");
+        var port = TestHost.FreePort();
+        await using var host = await TestHost.StartAsync(
+            null,
+            port,
+            $"--Kestrel:Endpoints:Grpc:Url=https://127.0.0.1:{port}",
+            $"--Kestrel:Endpoints:Grpc:Certificate:Path={server.Certificate}",
+            $"--Kestrel:Endpoints:Grpc:Certificate:KeyPath={server.Key}",
+            $"--Rotor:Security:Client:Token={ClientToken}",
+            $"--Rotor:Security:Client:ClientCaPath={caPath}");
+
+        RotorClient Sdk(string token) => new(new RotorClientOptions
+        {
+            Address = $"https://127.0.0.1:{port}",
+            Token = token,
+            CaPath = caPath,
+            CertificatePath = server.Certificate,
+            KeyPath = server.Key
+        });
+
+        using var client = Sdk(ClientToken);
+        Assert.True(await client.EnqueueAsync("a", "payload"u8.ToArray()));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.ConsumeAsync(
+            (_, _) =>
+            {
+                stop.Cancel();
+                return Task.FromResult(TaskResult.Complete());
+            },
+            cancellationToken: stop.Token);
+        Assert.Null(await host.Node.GetAsync("a"));
+
+        using var intruder = Sdk("wrong");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exception = await Assert.ThrowsAsync<RpcException>(() => intruder.ConsumeAsync(
+            (_, _) => Task.FromResult(TaskResult.Complete()), cancellationToken: deadline.Token));
+        Assert.Equal(StatusCode.Unauthenticated, exception.StatusCode);
+    }
+
     private string[] MutualTls((string Certificate, string Key) server)
     {
         var caPath = Path.Combine(_directory, "ca.crt");
@@ -291,7 +336,7 @@ public sealed class SecurityTests : IDisposable
     private static GrpcChannel Connect(string address, ClusterCredentials credentials) =>
         new ClusterConnector(credentials).Connect(address);
 
-    private static async Task EnqueueAsync(Client client, string id) =>
+    private static async Task EnqueueAsync(GrpcClient client, string id) =>
         await client.EnqueueAsync(
             new EnqueueRequest
             {

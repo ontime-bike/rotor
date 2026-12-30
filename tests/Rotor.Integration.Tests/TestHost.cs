@@ -10,7 +10,7 @@ using Microsoft.Extensions.Hosting;
 using Rotor.Core;
 using Rotor.Host;
 using Rotor.Transport.Grpc.V1;
-using Client = Rotor.Transport.Grpc.V1.Rotor.RotorClient;
+using GrpcClient = Rotor.Transport.Grpc.V1.Rotor.RotorClient;
 
 namespace Rotor.Integration.Tests;
 
@@ -25,11 +25,11 @@ internal sealed class TestHost : IAsyncDisposable
     {
         _app = app;
         _channel = GrpcChannel.ForAddress($"http://127.0.0.1:{grpcPort}");
-        Client = new Client(_channel);
+        Client = new GrpcClient(_channel);
         Http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{httpPort}") };
     }
 
-    public Client Client { get; }
+    public GrpcClient Client { get; }
 
     public RotorNode Node => _app.Services.GetRequiredService<RotorNodeService>().Node;
 

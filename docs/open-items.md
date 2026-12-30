@@ -25,5 +25,6 @@ Left for the owner to decide, to be addressed in later phases.
 - RabbitMQ transport (optional in Phase 2) is not started.
 - No maximum payload size: a task close to 4 MiB can be accepted but too large for a default client.
 - Consumers on a partition owner's node are preferred, so competing consumers are unevenly loaded.
-- No consumer library; consumers send heartbeats themselves.
+- Consumer SDK: C# only (`src/Rotor.Client`), not published as a package. Java consumers send heartbeats and reconnect themselves.
+- A stopping SDK consumer leaves tasks already on the way to it until their lease expires; there is no way to hand them back.
 - The Azurite image is not pinned to a version.

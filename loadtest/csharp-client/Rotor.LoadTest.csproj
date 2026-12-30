@@ -6,7 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Rotor.Transport.Grpc\Rotor.Transport.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Rotor.Client\Rotor.Client.csproj" />
   </ItemGroup>
 
 </Project>

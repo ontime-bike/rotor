@@ -47,6 +47,7 @@ message ConsumeRequest {
     Subscribe subscribe = 1;
     AckBatch acks = 2;
     Heartbeat heartbeat = 3;
+    Drain drain = 4;
   }
 }
 
@@ -76,6 +77,9 @@ message Ack {
 message Heartbeat {
   repeated TaskRef tasks = 1;
 }
+
+// Stops further deliveries on the stream, which stays open for the acks and heartbeats of the tasks already sent.
+message Drain {}
 
 message TaskRef {
   string task_id = 1;

@@ -149,6 +149,15 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         Consumers.Add(-1, session.Tag);
     }
 
+    /// <summary>Sends the consumer nothing more. What it holds stays outstanding.</summary>
+    internal void Drain(ConsumerSession session)
+    {
+        lock (_gate)
+        {
+            session.Draining = true;
+        }
+    }
+
     /// <summary>Frees the capacity a delivery held.</summary>
     internal void Release(ConsumerSession session, string taskId, long version)
     {
@@ -363,6 +372,8 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
     /// <summary>Pending heartbeats per delivery that no acknowledgment has overtaken.</summary>
     public Dictionary<(string TaskId, long Version), int> Renewing { get; } = [];
 
+    public bool Draining { get; set; }
+
     public PriorityQueue<(string TaskId, long Version), long> Expiries { get; } = new();
 
     public Channel<Outbound> Responses { get; } = Channel.CreateUnbounded<Outbound>();
@@ -380,6 +391,6 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
             }
         }
 
-        return Math.Max(0, maxInFlight - Outstanding.Count);
+        return Draining ? 0 : Math.Max(0, maxInFlight - Outstanding.Count);
     }
 }
