@@ -1,0 +1,122 @@
+# Three Rotor nodes sharing Azurite, behind an HTTP/2 load balancer that is the clients' only way in.
+name: rotor-loadtest-cluster
+
+x-load: &load
+  ROTOR_ADDRESS: http://envoy:8080
+  TASKS: ${TASKS:-10000}
+  PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
+  PREFETCH: ${PREFETCH:-2000}
+  PROCESSING_MS: ${PROCESSING_MS:-5}
+  RESCHEDULE_MIN_MS: ${RESCHEDULE_MIN_MS:-1000}
+  RESCHEDULE_MAX_MS: ${RESCHEDULE_MAX_MS:-9000}
+  PAST_RATIO: ${PAST_RATIO:-0.02}
+
+# The storage account is made up and exists only inside this Azurite.
+x-rotor-env: &rotor-env
+  Rotor__Cluster__Mode: Distributed
+  Rotor__Storage__Provider: AzureBlob
+  Rotor__Storage__ConnectionString: DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=;BlobEndpoint=http://azurite:10000/rotor;
+  Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+
+x-rotor: &rotor
+  image: rotor-loadtest-cluster-node
+  build:
+    context: ..
+    dockerfile: loadtest/Dockerfile.rotor
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8081/health/ready"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+  depends_on:
+    azurite:
+      condition: service_started
+    prometheus:
+      condition: service_started
+
+services:
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite-blob --blobHost 0.0.0.0 --location /data --skipApiVersionCheck --disableProductStyleUrl --silent
+    environment:
+      AZURITE_ACCOUNTS: rotor:cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=
+    volumes:
+      - azurite-data:/data
+
+  rotor-1:
+    <<: *rotor
+    environment:
+      <<: *rotor-env
+      Rotor__Cluster__NodeId: rotor-1
+      Rotor__Cluster__AdvertisedAddress: http://rotor-1:8080
+      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-1
+
+  rotor-2:
+    <<: *rotor
+    environment:
+      <<: *rotor-env
+      Rotor__Cluster__NodeId: rotor-2
+      Rotor__Cluster__AdvertisedAddress: http://rotor-2:8080
+      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-2
+
+  rotor-3:
+    <<: *rotor
+    environment:
+      <<: *rotor-env
+      Rotor__Cluster__NodeId: rotor-3
+      Rotor__Cluster__AdvertisedAddress: http://rotor-3:8080
+      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-3
+
+  envoy:
+    image: envoyproxy/envoy:v1.36-latest
+    volumes:
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9901:9901"
+    depends_on:
+      rotor-1:
+        condition: service_healthy
+      rotor-2:
+        condition: service_healthy
+      rotor-3:
+        condition: service_healthy
+
+  csharp-client:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.csharp-client
+    environment: *load
+    depends_on:
+      - envoy
+
+  java-client:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.java-client
+    environment: *load
+    depends_on:
+      - envoy
+
+  prometheus:
+    extends:
+      file: docker-compose.yml
+      service: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-otlp-receiver
+      # Metrics are pushed every 5s; this drops the series of a stopped node or a moved partition soon after.
+      - --query.lookback-delta=15s
+    volumes:
+      - ./prometheus/prometheus.cluster.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    extends:
+      file: docker-compose.yml
+      service: grafana
+
+volumes:
+  azurite-data:

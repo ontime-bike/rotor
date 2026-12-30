@@ -4,6 +4,8 @@
     <PackageReference Include="Grpc.AspNetCore.HealthChecks" Version="2.85.0" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <ProjectReference Include="..\Rotor.Cluster.Distributed\Rotor.Cluster.Distributed.csproj" />
+    <ProjectReference Include="..\Rotor.Storage.AzureBlob\Rotor.Storage.AzureBlob.csproj" />
     <ProjectReference Include="..\Rotor.Cluster.SingleNode\Rotor.Cluster.SingleNode.csproj" />
     <ProjectReference Include="..\Rotor.Storage.FileSystem\Rotor.Storage.FileSystem.csproj" />
     <ProjectReference Include="..\Rotor.Storage.Memory\Rotor.Storage.Memory.csproj" />

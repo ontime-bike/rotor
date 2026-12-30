@@ -3,6 +3,7 @@ using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Rotor.Core;
+using Rotor.Core.Cluster;
 using Rotor.Transport.Grpc.V1;
 
 namespace Rotor.Transport.Grpc;
@@ -11,8 +12,11 @@ public sealed class RotorGrpcService(
     Func<RotorNode> node,
     GrpcTaskDispatcher dispatcher,
     IHostApplicationLifetime lifetime,
-    ILogger<RotorGrpcService> logger) : V1.Rotor.RotorBase
+    ILogger<RotorGrpcService> logger,
+    RotorRouter? router = null) : V1.Rotor.RotorBase
 {
+    private readonly RotorRouter _router = router ?? new RotorRouter(node);
+
     private const int MaxPendingAcks = 1000;
     private const int MaxResponseItems = 500;
     // Well below the 4 MiB that gRPC clients accept by default.
@@ -21,17 +25,12 @@ public sealed class RotorGrpcService(
     public override async Task<EnqueueResponse> Enqueue(
         EnqueueRequest request, ServerCallContext context)
     {
-        if (request.Tasks.Any(t => t.TaskId.Length == 0 || !IsTimestamp(t.ScheduleAtUnixMs)))
+        if (request.Tasks.Any(t => t.TaskId.Length == 0 || !RotorOperations.IsTimestamp(t.ScheduleAtUnixMs)))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Every task needs an ID and a valid schedule."));
         }
 
-        var rotor = node();
-        var created = await Task.WhenAll(request.Tasks.Select(t => rotor.EnqueueAsync(
-            t.TaskId,
-            t.Payload.Memory,
-            DateTimeOffset.FromUnixTimeMilliseconds(t.ScheduleAtUnixMs),
-            context.CancellationToken)));
+        var created = await AvailableAsync(() => _router.EnqueueAsync(request.Tasks, context.CancellationToken));
         return new EnqueueResponse { Created = { created } };
     }
 
@@ -44,8 +43,20 @@ public sealed class RotorGrpcService(
 
         return new DeleteResponse
         {
-            Deleted = await node().DeleteAsync(request.TaskId, request.Version, context.CancellationToken)
+            Deleted = await AvailableAsync(() => _router.DeleteAsync(request, context.CancellationToken))
         };
+    }
+
+    private static async Task<T> AvailableAsync<T>(Func<Task<T>> operation)
+    {
+        try
+        {
+            return await operation();
+        }
+        catch (Exception exception) when (exception is PartitionNotOwnedException or RpcException)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "The owner of the partition cannot be reached."));
+        }
     }
 
     public override async Task Consume(
@@ -114,7 +125,7 @@ public sealed class RotorGrpcService(
         AckStatus status;
         try
         {
-            status = await ApplyAsync(ack);
+            status = await _router.AcknowledgeAsync(ack);
         }
         catch (Exception exception)
         {
@@ -138,10 +149,14 @@ public sealed class RotorGrpcService(
             LeaseRenewal? outcome = null;
             try
             {
-                var renewal = await node().RenewLeaseAsync(task.TaskId, task.Version);
-                outcome = renewal;
-                result.Status = ToStatus(renewal.Result);
-                result.LeaseExpiresAtUnixMs = renewal.LeaseExpiresAtUnixMs ?? 0;
+                result = await _router.RenewAsync(task);
+                outcome = result.Status switch
+                {
+                    AckStatus.Accepted => new LeaseRenewal(RescheduleResult.Accepted, result.LeaseExpiresAtUnixMs),
+                    AckStatus.NotFound => new LeaseRenewal(RescheduleResult.NotFound),
+                    AckStatus.VersionMismatch => new LeaseRenewal(RescheduleResult.VersionMismatch),
+                    _ => new LeaseRenewal(RescheduleResult.NotInFlight)
+                };
             }
             catch (Exception exception)
             {
@@ -156,37 +171,6 @@ public sealed class RotorGrpcService(
         }
 
         session.Responses.Writer.TryWrite(new Outbound(Heartbeat: result));
-    }
-
-    private static AckStatus ToStatus(RescheduleResult result) => result switch
-    {
-        RescheduleResult.Accepted => AckStatus.Accepted,
-        RescheduleResult.NotFound => AckStatus.NotFound,
-        RescheduleResult.VersionMismatch => AckStatus.VersionMismatch,
-        _ => AckStatus.NotInFlight
-    };
-
-    private async Task<AckStatus> ApplyAsync(Ack ack)
-    {
-        if (ack.TaskId.Length == 0)
-        {
-            return AckStatus.Invalid;
-        }
-
-        switch (ack.OutcomeCase)
-        {
-            case Ack.OutcomeOneofCase.Reschedule when IsTimestamp(ack.Reschedule.ScheduleAtUnixMs):
-                var result = await node().RescheduleAsync(
-                    ack.TaskId,
-                    ack.Version,
-                    DateTimeOffset.FromUnixTimeMilliseconds(ack.Reschedule.ScheduleAtUnixMs),
-                    ack.Reschedule.HasPayload ? ack.Reschedule.Payload.Memory : (ReadOnlyMemory<byte>?)null);
-                return ToStatus(result);
-            case Ack.OutcomeOneofCase.Complete:
-                return await node().DeleteAsync(ack.TaskId, ack.Version) ? AckStatus.Accepted : AckStatus.VersionMismatch;
-            default:
-                return AckStatus.Invalid;
-        }
     }
 
     private async Task WriteAsync(

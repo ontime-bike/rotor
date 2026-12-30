@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Rotor.Cluster.SingleNode;
 using Rotor.Core;
+using Rotor.Core.Cluster;
+using Rotor.Core.Dispatch;
 using Rotor.Core.Storage;
 using Rotor.Transport.Grpc;
 
@@ -10,7 +11,8 @@ namespace Rotor.Host;
 public sealed class RotorNodeService(
     RotorOptions options,
     IRotorStorage storage,
-    GrpcTaskDispatcher dispatcher,
+    IPartitionCoordinator coordinator,
+    ITaskDispatcher dispatcher,
     TimeProvider time,
     ILogger<RotorNode> logger) : IHostedService
 {
@@ -22,7 +24,7 @@ public sealed class RotorNodeService(
 
     public async Task StartAsync(CancellationToken cancellationToken) =>
         _node = await RotorNode.StartAsync(
-            options, storage, new SingleNodeCoordinator(), dispatcher, time, logger, cancellationToken);
+            options, storage, coordinator, dispatcher, time, logger, cancellationToken);
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {

@@ -3,8 +3,11 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
+    <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
     <Protobuf Include="Protos\rotor.proto" GrpcServices="Both" />
+    <!-- Apart from Protos, which the load test clients compile in full. -->
+    <Protobuf Include="InternalProtos\cluster.proto" GrpcServices="Both" AdditionalImportDirs="Protos" />
     <ProjectReference Include="..\Rotor.Core\Rotor.Core.csproj" />
   </ItemGroup>
 
