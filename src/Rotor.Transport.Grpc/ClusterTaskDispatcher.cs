@@ -55,8 +55,8 @@ public sealed class ClusterTaskDispatcher(GrpcTaskDispatcher local, IPartitionLo
                     askAgain = Task.Delay(AskInterval, time, done.Token);
                 }
 
-                // A failed request is repeated only after the interval.
-                var open = asked.Values.Select(a => (Task)a.Granted).Where(t => !t.IsCompleted);
+                // A failed request is repeated only after the interval. A grant that has just arrived must wake at once.
+                var open = asked.Values.Select(a => (Task)a.Granted).Where(t => !t.IsFaulted && !t.IsCanceled);
                 await Task.WhenAny([here, askAgain, .. open]);
             }
         }
@@ -166,7 +166,7 @@ public sealed class ClusterTaskDispatcher(GrpcTaskDispatcher local, IPartitionLo
         link.Send(new RelayRequest { Deliver = batch });
     }
 
-    /// <summary>Adds a request to every peer that has none open.</summary>
+    /// <summary>Adds a request to every peer that has none open or granted.</summary>
     private void Ask(
         Dictionary<string, (PeerLink Link, Task<int> Granted)> asked, int max, CancellationToken cancellationToken)
     {
@@ -191,7 +191,7 @@ public sealed class ClusterTaskDispatcher(GrpcTaskDispatcher local, IPartitionLo
 
             foreach (var address in peers)
             {
-                if (asked.TryGetValue(address, out var open) && !open.Granted.IsCompleted)
+                if (asked.TryGetValue(address, out var open) && !open.Granted.IsFaulted && !open.Granted.IsCanceled)
                 {
                     continue;
                 }
