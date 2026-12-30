@@ -1,0 +1,81 @@
+name: rotor-loadtest
+
+x-load: &load
+  ROTOR_ADDRESS: http://rotor:8080
+  TASKS: ${TASKS:-10000}
+  PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
+  PREFETCH: ${PREFETCH:-2000}
+  PROCESSING_MS: ${PROCESSING_MS:-5}
+  RESCHEDULE_MIN_MS: ${RESCHEDULE_MIN_MS:-1000}
+  RESCHEDULE_MAX_MS: ${RESCHEDULE_MAX_MS:-9000}
+  PAST_RATIO: ${PAST_RATIO:-0.02}
+
+services:
+  rotor:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.rotor
+    environment:
+      Rotor__Storage__Provider: ${ROTOR_STORAGE:-FileSystem}
+      Rotor__Storage__ConnectionString: /data
+      Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+    volumes:
+      - rotor-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    depends_on:
+      - prometheus
+
+  csharp-client:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.csharp-client
+    environment: *load
+    depends_on:
+      rotor:
+        condition: service_healthy
+
+  java-client:
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.java-client
+    environment: *load
+    depends_on:
+      rotor:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-otlp-receiver
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rotor.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  rotor-data:

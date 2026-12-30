@@ -61,6 +61,9 @@ public sealed class RotorNode : IAsyncDisposable
         return node;
     }
 
+    public IReadOnlyList<int> FaultedPartitions =>
+        _partitions.Where(p => p.Value.IsFaulted).Select(p => p.Key).Order().ToArray();
+
     public Task<bool> EnqueueAsync(
         string taskId,
         ReadOnlyMemory<byte> payload,
