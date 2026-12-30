@@ -148,6 +148,7 @@ public sealed class RotorGrpcService(
                     StatusCode.InvalidArgument, "The first message must subscribe with a positive max_in_flight."));
             }
 
+            RequireQueueName(subscribe.Queue);
             queue = subscribe.Queue;
             node().Queues.Removed += OnQueueRemoved;
             await RequireQueueAsync(queue, closing.Token);

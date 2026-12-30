@@ -17,6 +17,8 @@ public sealed class QueueCatalog(IRotorStorage storage, TimeProvider time)
     /// <summary>Raised with the name of each queue found to be deleted.</summary>
     public event Action<string>? Removed;
 
+    internal int RemovedHandlers => Removed?.GetInvocationList().Length ?? 0;
+
     /// <summary>Changes whenever a refresh finds a difference.</summary>
     internal int Version => _version;
 

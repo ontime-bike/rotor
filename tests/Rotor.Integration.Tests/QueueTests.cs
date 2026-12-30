@@ -32,6 +32,19 @@ public sealed class QueueTests
             new CreateQueueRequest { Queue = "a/b" }));
     }
 
+    [Theory]
+    [InlineData("", StatusCode.InvalidArgument)]
+    [InlineData("nope", StatusCode.NotFound)]
+    public async Task ARefusedSubscriptionLeavesNoDeletionHandlerBehind(string queue, StatusCode status)
+    {
+        await using var host = await TestHost.StartAsync();
+        var handlers = host.Node.Queues.RemovedHandlers;
+
+        await ExpectAsync(status, () => SubscribeAsync(host, queue));
+
+        Assert.Equal(handlers, host.Node.Queues.RemovedHandlers);
+    }
+
     [Fact]
     public async Task TheSdkManagesQueuesAndStopsAConsumerWhoseQueueIsDeleted()
     {
