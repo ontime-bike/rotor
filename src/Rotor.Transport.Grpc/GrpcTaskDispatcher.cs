@@ -195,19 +195,28 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 return;
             }
 
-            if (pending == 1)
-            {
-                session.Renewing.Remove(key);
-            }
-            else
-            {
-                session.Renewing[key] = pending - 1;
-            }
-
             if (renewal is { LeaseExpiresAtUnixMs: { } renewed })
             {
                 session.Outstanding[key] = Math.Max(renewed, session.Outstanding.GetValueOrDefault(key));
                 session.Expiries.Enqueue(key, renewed);
+            }
+
+            if (pending > 1)
+            {
+                session.Renewing[key] = pending - 1;
+                return;
+            }
+
+            session.Renewing.Remove(key);
+
+            // Its expiry entry may have been dropped while the heartbeat was pending.
+            if (session.Outstanding.TryGetValue(key, out var expiresAt) && expiresAt > 0)
+            {
+                session.Expiries.Enqueue(key, expiresAt);
+                if (expiresAt <= _time.GetUtcNow().ToUnixTimeMilliseconds())
+                {
+                    Signal();
+                }
             }
         }
     }
@@ -335,8 +344,8 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
         {
             Expiries.Dequeue();
 
-            // A renewed delivery has a later entry still queued.
-            if (Outstanding.TryGetValue(key, out var current) && current <= now)
+            // A renewed delivery has a later entry still queued, and a pending heartbeat may yet extend the lease.
+            if (Outstanding.TryGetValue(key, out var current) && current <= now && !Renewing.ContainsKey(key))
             {
                 Outstanding.Remove(key);
             }
