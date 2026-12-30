@@ -85,6 +85,31 @@ public sealed class ClientSdkTests
     }
 
     [Fact]
+    public async Task ALeaseShorterThanHalfASecondIsRenewedInTime()
+    {
+        await using var host = await TestHost.StartAsync("--Rotor:DefaultLeaseDurationMs=450");
+        using var client = Connect(host);
+        await client.EnqueueAsync("a", "short"u8.ToArray());
+        var deliveries = 0;
+        var acknowledged = new ConcurrentQueue<Acknowledgment>();
+        using var stop = new CancellationTokenSource(Patience);
+
+        await client.ConsumeAsync(
+            async (_, token) =>
+            {
+                Interlocked.Increment(ref deliveries);
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+                stop.Cancel();
+                return TaskResult.Complete();
+            },
+            new ConsumeOptions { OnAcknowledged = acknowledged.Enqueue },
+            stop.Token);
+
+        Assert.Equal(1, deliveries);
+        Assert.Equal(AcknowledgmentStatus.Accepted, Assert.Single(acknowledged).Status);
+    }
+
+    [Fact]
     public async Task LosingTheLeaseCancelsTheHandler()
     {
         await using var host = await TestHost.StartAsync();

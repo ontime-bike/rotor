@@ -347,7 +347,7 @@ internal sealed class Consumer(
                     return;
                 }
 
-                await _changed.WaitAsync(Tick, cancellationToken);
+                await _changed.WaitAsync(UntilNextHeartbeat(), cancellationToken);
                 while (_changed.Wait(0))
                 {
                     // One pass serves all the changes so far.
@@ -408,10 +408,25 @@ internal sealed class Consumer(
         return heartbeat;
     }
 
+    private TimeSpan UntilNextHeartbeat()
+    {
+        var now = Environment.TickCount64;
+        var wait = (long)Tick.TotalMilliseconds;
+        lock (_gate)
+        {
+            foreach (var running in _running.Values)
+            {
+                wait = Math.Min(wait, running.HeartbeatDue - now);
+            }
+        }
+
+        return TimeSpan.FromMilliseconds(Math.Max(1, wait));
+    }
+
     // The bounds limit the harm of a client clock that differs from the server's.
     private TimeSpan HeartbeatInterval(long leaseExpiresAtUnixMs) =>
         options.HeartbeatInterval ?? TimeSpan.FromMilliseconds(Math.Clamp(
-            (leaseExpiresAtUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 3, 500, 10_000));
+            (leaseExpiresAtUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 3, 10, 10_000));
 
     private bool IsDrained()
     {
