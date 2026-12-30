@@ -29,3 +29,34 @@ Each client creates `TASKS` tasks and then reschedules every task it receives. W
 For example: `TASKS=50000 ROTOR_DURABILITY=Immediate docker compose -f loadtest/docker-compose.yml up -d`.
 
 Tasks rescheduled into the past count their distance to now as dispatch lag, so they show up in its high percentiles.
+
+## Cluster behind a load balancer
+
+`docker-compose.cluster.yml` runs three Rotor nodes in `Distributed` mode on shared Azurite storage, with Envoy in
+front. Both clients connect only through Envoy. It uses the same host ports as the single-node setup, so stop that first.
+
+```sh
+docker compose -f loadtest/docker-compose.cluster.yml up -d --build
+docker compose -f loadtest/docker-compose.cluster.yml logs -f csharp-client java-client
+docker compose -f loadtest/docker-compose.cluster.yml down -v
+```
+
+- gRPC through Envoy: `localhost:8080`; Envoy admin and node health: http://localhost:9901/clusters
+- Dashboard and Prometheus as above
+
+The client variables above and `ROTOR_DURABILITY` (`Immediate` or `CommitWindow`) apply; `ROTOR_STORAGE` does not.
+
+Envoy balances streams, not load: each client holds one `Consume` stream, so at least one node has no consumer and its
+tasks are forwarded to another. The dashboard's "Dispatched by owner node" and "Sent to consumers by node" panels show
+this.
+
+To try a failover, kill a node and bring it back:
+
+```sh
+docker compose -f loadtest/docker-compose.cluster.yml kill rotor-3
+docker compose -f loadtest/docker-compose.cluster.yml start rotor-3
+```
+
+Its partitions move to the other nodes, and consumers connected to it reconnect. While partitions move, some
+acknowledgments can be rejected; those tasks are redelivered when their leases expire. Envoy does not expose the
+internal cluster service, but nothing is authenticated.
