@@ -43,7 +43,8 @@ public final class RotorClient implements AutoCloseable {
     private final RotorGrpc.RotorStub stub;
     private final RotorGrpc.RotorBlockingStub blocking;
     private final Set<RotorConsumer> consumers = ConcurrentHashMap.newKeySet();
-    private volatile boolean closed;
+    // Guarded by consumers.
+    private boolean closed;
 
     public RotorClient(RotorClientOptions options) {
         this.options = options;
@@ -146,21 +147,27 @@ public final class RotorClient implements AutoCloseable {
     public RotorConsumer consume(String queue, TaskHandler handler, ConsumeOptions options) {
         requireQueue(queue);
         Objects.requireNonNull(handler);
-        if (closed) {
-            throw new IllegalStateException("The client is closed.");
+        // A consumer is either refused or among those that close() stops.
+        synchronized (consumers) {
+            if (closed) {
+                throw new IllegalStateException("The client is closed.");
+            }
+            RotorConsumer consumer = new RotorConsumer(stub, this::reconnectNow, queue, handler, options);
+            consumers.add(consumer);
+            consumer.completion().whenComplete((result, error) -> consumers.remove(consumer));
+            consumer.start();
+            return consumer;
         }
-        RotorConsumer consumer = new RotorConsumer(stub, this::reconnectNow, queue, handler, options);
-        consumers.add(consumer);
-        consumer.completion().whenComplete((result, error) -> consumers.remove(consumer));
-        consumer.start();
-        return consumer;
     }
 
     /** Stops the consumers, waiting for them to drain, and disconnects. */
     @Override
     public void close() {
-        closed = true;
-        List<RotorConsumer> running = List.copyOf(consumers);
+        List<RotorConsumer> running;
+        synchronized (consumers) {
+            closed = true;
+            running = List.copyOf(consumers);
+        }
         running.forEach(RotorConsumer::stop);
         running.forEach(RotorConsumer::close);
         channel.shutdown();

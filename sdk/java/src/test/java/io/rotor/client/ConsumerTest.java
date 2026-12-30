@@ -16,7 +16,9 @@ import io.rotor.v1.ConsumeResponse;
 import io.rotor.v1.HeartbeatResult;
 import io.rotor.v1.TaskDelivery;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -226,6 +228,36 @@ class ConsumerTest {
         }
         assertEquals(1_200, renewed.size());
         finish.countDown();
+    }
+
+    @Test
+    void closeLeavesNoConsumerRunning() throws Exception {
+        for (int i = 0; i < 200; i++) {
+            RotorClient closing = new RotorClient(RotorClientOptions.builder(server.address()).build());
+            List<RotorConsumer> consumers = new ArrayList<>();
+            CountDownLatch consuming = new CountDownLatch(1);
+            Thread thread = new Thread(() -> {
+                try {
+                    while (consumers.size() < 1_000) {
+                        consumers.add(closing.consume("q", (task, context) -> TaskResult.complete()));
+                        consuming.countDown();
+                    }
+                } catch (IllegalStateException e) {
+                    // The client is closed.
+                }
+            });
+            thread.start();
+            consuming.await();
+            closing.close();
+            thread.join();
+
+            for (RotorConsumer consumer : consumers) {
+                consumer.completion().get(5, TimeUnit.SECONDS);
+            }
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> closing.consume("q", (task, context) -> TaskResult.complete()));
+        }
     }
 
     @Test
