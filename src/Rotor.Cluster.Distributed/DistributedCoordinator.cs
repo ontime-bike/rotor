@@ -25,6 +25,7 @@ public sealed class DistributedCoordinator(
     ILogger<DistributedCoordinator> logger) : IPartitionCoordinator, IPartitionLocator
 {
     private readonly ConcurrentDictionary<int, Held> _held = new();
+    private readonly ConcurrentDictionary<Task, bool> _closingLost = new();
     private volatile IReadOnlyDictionary<int, ClusterNode> _owners = new Dictionary<int, ClusterNode>();
 
     private TimeSpan Interval => options.Interval ?? options.LeaseDuration / 3;
@@ -60,6 +61,7 @@ public sealed class DistributedCoordinator(
             await Task.WhenAll(_held.Keys.ToArray().Select(id => GiveUpAsync(host, id)));
             await renewing.CancelAsync();
             await Task.WhenAll(renewal, heartbeat);
+            await Task.WhenAll(_closingLost.Keys);
             try
             {
                 await store.RemoveNodeAsync(options.Node.Id, CancellationToken.None);
@@ -123,7 +125,9 @@ public sealed class DistributedCoordinator(
                     logger.LogWarning("Lost the lease on partition {PartitionId}", partitionId);
 
                     // Not awaited: closing may hang on unreachable storage, and the other leases need renewing.
-                    _ = CloseAsync(host, partitionId);
+                    var closing = CloseAsync(host, partitionId);
+                    _closingLost[closing] = true;
+                    _ = closing.ContinueWith(t => _closingLost.TryRemove(t, out _), TaskScheduler.Default);
                 }
             }
         }));

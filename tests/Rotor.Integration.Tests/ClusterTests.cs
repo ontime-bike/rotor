@@ -138,6 +138,26 @@ public sealed class ClusterTests
         }
     }
 
+    [Fact]
+    public async Task ShutdownWaitsForPartitionsStillClosingAfterALostLease()
+    {
+        var link = new CuttableClusterStore(_cluster);
+        var storage = new GatedStorage(_storage);
+        var a = await StartNodeAsync("a", link, storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        var gate = new TaskCompletionSource();
+        storage.CloseGate = gate;
+        link.IsCut = true;
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == 0);
+
+        var shutdown = a.DisposeAsync().AsTask();
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Assert.False(shutdown.IsCompleted);
+
+        gate.SetResult();
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
     [AzuriteFact]
     public async Task HostsShareAzureBlobStorageAndHandOver()
     {
@@ -167,14 +187,15 @@ public sealed class ClusterTests
         Assert.Equal("payload", System.Text.Encoding.UTF8.GetString((await b.Node.GetAsync("a"))!.Payload.Span));
     }
 
-    private async Task<TestHost> StartNodeAsync(string nodeId, IClusterStore? store = null)
+    private async Task<TestHost> StartNodeAsync(
+        string nodeId, IClusterStore? store = null, IRotorStorage? storage = null, params string[] settings)
     {
         var port = TestHost.FreePort();
         var node = new ClusterNode(nodeId, $"http://127.0.0.1:{port}");
         return await TestHost.StartAsync(
             services =>
             {
-                services.AddSingleton<IRotorStorage>(_storage);
+                services.AddSingleton(storage ?? _storage);
                 services.AddSingleton(store ?? _cluster);
                 services.AddSingleton(new DistributedOptions
                 {
@@ -184,9 +205,12 @@ public sealed class ClusterTests
                 });
             },
             port,
-            "--Rotor:Cluster:Mode=Distributed",
-            "--Rotor:Cluster:AdvertisedAddress=unused",
-            "--Rotor:Storage:Provider=AzureBlob");
+            [
+                "--Rotor:Cluster:Mode=Distributed",
+                "--Rotor:Cluster:AdvertisedAddress=unused",
+                "--Rotor:Storage:Provider=AzureBlob",
+                .. settings
+            ]);
     }
 
     private sealed class CuttableClusterStore(IClusterStore inner) : IClusterStore
