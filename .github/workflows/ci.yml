@@ -28,9 +28,9 @@ jobs:
       - run: dotnet build -c Release
       - run: dotnet test -c Release --no-build
 
-  java-client:
+  java:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -38,5 +38,12 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: maven
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # The SDK's end-to-end tests run against this server.
+      - run: dotnet build -c Release src/Rotor.Host
+      # Builds and tests the SDK, then the load-test client.
       - run: mvn -B -q package
-        working-directory: loadtest/java-client
+        env:
+          ROTOR_SERVER_DLL: ${{ github.workspace }}/src/Rotor.Host/bin/Release/net10.0/Rotor.Host.dll
