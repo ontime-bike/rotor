@@ -22,4 +22,7 @@ public enum RescheduleResult
     NotInFlight
 }
 
+/// <summary><see cref="LeaseExpiresAtUnixMs"/> is set only when the result is accepted.</summary>
+public readonly record struct LeaseRenewal(RescheduleResult Result, long? LeaseExpiresAtUnixMs = null);
+
 public readonly record struct PartitionStats(int Scheduled, int InFlight);

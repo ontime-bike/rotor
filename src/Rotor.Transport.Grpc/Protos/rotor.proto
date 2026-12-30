@@ -12,8 +12,9 @@ service Rotor {
 
   rpc Delete(DeleteRequest) returns (DeleteResponse);
 
-  // The client first sends Subscribe, then acknowledges the tasks it receives.
-  // Delivery is at least once: a task not acknowledged within its lease is sent again with a higher version.
+  // The client first sends Subscribe, then acknowledges the tasks it receives. While a task takes long,
+  // it sends heartbeats so that the lease does not expire.
+  // Delivery is at least once: a task neither acknowledged nor renewed within its lease is sent again with a higher version.
   rpc Consume(stream ConsumeRequest) returns (stream ConsumeResponse);
 }
 
@@ -45,6 +46,7 @@ message ConsumeRequest {
   oneof message {
     Subscribe subscribe = 1;
     AckBatch acks = 2;
+    Heartbeat heartbeat = 3;
   }
 }
 
@@ -69,6 +71,17 @@ message Ack {
   }
 }
 
+// Renews the leases of tasks still being processed. Send it well before lease_expires_at_unix_ms,
+// for example every third of the lease duration.
+message Heartbeat {
+  repeated TaskRef tasks = 1;
+}
+
+message TaskRef {
+  string task_id = 1;
+  int64 version = 2;
+}
+
 message Reschedule {
   int64 schedule_at_unix_ms = 1;
   // Keeps the current payload when absent.
@@ -80,6 +93,7 @@ message Complete {}
 message ConsumeResponse {
   repeated TaskDelivery tasks = 1;
   repeated AckResult results = 2;
+  repeated HeartbeatResult heartbeats = 3;
 }
 
 message TaskDelivery {
@@ -105,4 +119,13 @@ message AckResult {
   string task_id = 1;
   int64 version = 2;
   AckStatus status = 3;
+}
+
+message HeartbeatResult {
+  string task_id = 1;
+  int64 version = 2;
+  // Anything but accepted means the lease was not renewed.
+  AckStatus status = 3;
+  // The new expiry; 0 unless accepted.
+  int64 lease_expires_at_unix_ms = 4;
 }

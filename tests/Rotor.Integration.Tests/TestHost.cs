@@ -87,6 +87,7 @@ internal sealed class TestConsumer : IDisposable
     private readonly AsyncDuplexStreamingCall<ConsumeRequest, ConsumeResponse> _call;
     private readonly Queue<TaskDelivery> _tasks = new();
     private readonly Queue<AckResult> _results = new();
+    private readonly Queue<HeartbeatResult> _heartbeats = new();
     private readonly CancellationTokenSource _timeout = new(TimeSpan.FromSeconds(20));
     private Task<bool>? _reading;
 
@@ -126,6 +127,22 @@ internal sealed class TestConsumer : IDisposable
     public Task SendAsync(Ack ack) =>
         _call.RequestStream.WriteAsync(new ConsumeRequest { Acks = new AckBatch { Acks = { ack } } });
 
+    public async Task<HeartbeatResult> HeartbeatAsync(TaskDelivery task)
+    {
+        await _call.RequestStream.WriteAsync(HeartbeatFor(task));
+        while (_heartbeats.Count == 0)
+        {
+            await ReadAsync();
+        }
+
+        return _heartbeats.Dequeue();
+    }
+
+    public static ConsumeRequest HeartbeatFor(TaskDelivery task) =>
+        new() { Heartbeat = new Heartbeat { Tasks = { new TaskRef { TaskId = task.TaskId, Version = task.Version } } } };
+
+    public Task SendAsync(ConsumeRequest request) => _call.RequestStream.WriteAsync(request);
+
     /// <summary>True if no task arrives within the given time.</summary>
     public async Task<bool> IsIdleAsync(TimeSpan duration)
     {
@@ -134,8 +151,19 @@ internal sealed class TestConsumer : IDisposable
             return false;
         }
 
-        _reading ??= _call.ResponseStream.MoveNext(_timeout.Token);
-        return await Task.WhenAny(_reading, Task.Delay(duration)) != _reading;
+        var elapsed = Task.Delay(duration);
+        while (_tasks.Count == 0)
+        {
+            _reading ??= _call.ResponseStream.MoveNext(_timeout.Token);
+            if (await Task.WhenAny(_reading, elapsed) != _reading)
+            {
+                return true;
+            }
+
+            await ReadAsync();
+        }
+
+        return false;
     }
 
     /// <summary>Half-closes the stream and returns the results still to be delivered.</summary>
@@ -189,6 +217,11 @@ internal sealed class TestConsumer : IDisposable
         foreach (var result in _call.ResponseStream.Current.Results)
         {
             _results.Enqueue(result);
+        }
+
+        foreach (var heartbeat in _call.ResponseStream.Current.Heartbeats)
+        {
+            _heartbeats.Enqueue(heartbeat);
         }
     }
 }

@@ -186,6 +186,37 @@ public sealed class PartitionEngine : IAsyncDisposable
             cancellationToken);
     }
 
+    /// <summary>Restarts the lease of an in-flight task, keeping its version.</summary>
+    public Task<LeaseRenewal> RenewLeaseAsync(
+        string taskId,
+        long expectedVersion,
+        CancellationToken cancellationToken = default) =>
+        SubmitAsync(
+            () =>
+            {
+                if (!_tasks.TryGetValue(taskId, out var task))
+                {
+                    return new LeaseRenewal(RescheduleResult.NotFound);
+                }
+
+                if (task.Version != expectedVersion)
+                {
+                    return new LeaseRenewal(RescheduleResult.VersionMismatch);
+                }
+
+                if (task.State != TaskState.InFlight)
+                {
+                    return new LeaseRenewal(RescheduleResult.NotInFlight);
+                }
+
+                var expiresAt = Math.Max(task.LeaseExpiresAtUnixMs!.Value, Now + _options.DefaultLeaseDurationMs);
+
+                // Replays like a dispatch: same task and version, in flight until the new expiry.
+                Commit(WalEntryType.Dispatch, task with { LeaseExpiresAtUnixMs = expiresAt }, null);
+                return new LeaseRenewal(RescheduleResult.Accepted, expiresAt);
+            },
+            cancellationToken);
+
     private static RescheduleResult Rejected(RescheduleResult result)
     {
         RotorMetrics.RescheduleRejected.Add(1, new KeyValuePair<string, object?>("reason", result.ToString()));

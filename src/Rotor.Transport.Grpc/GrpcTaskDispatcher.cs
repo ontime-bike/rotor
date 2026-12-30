@@ -151,9 +151,49 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     {
         lock (_gate)
         {
+            session.Renewing.Remove((taskId, version));
             if (session.Outstanding.Remove((taskId, version)))
             {
                 Signal();
+            }
+        }
+    }
+
+    /// <summary>Must be called before the core renews, so that a later <see cref="Release"/> wins.</summary>
+    internal void BeginRenew(ConsumerSession session, string taskId, long version)
+    {
+        lock (_gate)
+        {
+            session.Renewing.Add((taskId, version));
+        }
+    }
+
+    /// <summary>
+    /// Keeps the capacity held until the new expiry, or frees it if the renewal was rejected (null). A task renewed
+    /// after a reconnect counts against the new stream.
+    /// </summary>
+    internal void CompleteRenew(ConsumerSession session, string taskId, long version, long? expiresAt)
+    {
+        lock (_gate)
+        {
+            var key = (taskId, version);
+            if (!session.Renewing.Contains(key))
+            {
+                return;
+            }
+
+            if (expiresAt is { } renewed)
+            {
+                session.Outstanding[key] = Math.Max(renewed, session.Outstanding.GetValueOrDefault(key));
+                session.Expiries.Enqueue(key, renewed);
+            }
+            else
+            {
+                session.Renewing.Remove(key);
+                if (session.Outstanding.Remove(key))
+                {
+                    Signal();
+                }
             }
         }
     }
@@ -167,9 +207,10 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         {
             var key = (task.TaskId, task.Version);
             if (task.LeaseExpiresAtUnixMs > _time.GetUtcNow().ToUnixTimeMilliseconds()
-                && session.Outstanding.Contains(key))
+                && session.Outstanding.ContainsKey(key))
             {
                 // Only from here on can the lease's expiry free the capacity.
+                session.Outstanding[key] = task.LeaseExpiresAtUnixMs;
                 session.Expiries.Enqueue(key, task.LeaseExpiresAtUnixMs);
                 return true;
             }
@@ -193,7 +234,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
                 continue;
             }
 
-            session.Outstanding.Add((dispatch.TaskId, dispatch.Version));
+            session.Outstanding[(dispatch.TaskId, dispatch.Version)] = 0;
             session.Responses.Writer.TryWrite(new Outbound(
                 new V1.TaskDelivery
                 {
@@ -255,15 +296,20 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
-/// <summary>Either a task to deliver or the result of an acknowledgment.</summary>
-internal readonly record struct Outbound(V1.TaskDelivery? Task, AckResult? Result);
+/// <summary>A task to deliver, or the result of an acknowledgment or a heartbeat.</summary>
+internal readonly record struct Outbound(
+    V1.TaskDelivery? Task = null, AckResult? Result = null, HeartbeatResult? Heartbeat = null);
 
 /// <summary>State of one consumer stream. Capacity is guarded by the dispatcher's lock.</summary>
 internal sealed class ConsumerSession(string consumer, int maxInFlight)
 {
     public KeyValuePair<string, object?> Tag { get; } = new("consumer", consumer);
 
-    public HashSet<(string TaskId, long Version)> Outstanding { get; } = [];
+    /// <summary>Lease expiry of each delivery holding capacity; 0 until the writer takes it.</summary>
+    public Dictionary<(string TaskId, long Version), long> Outstanding { get; } = [];
+
+    /// <summary>Deliveries with a heartbeat that no acknowledgment has overtaken.</summary>
+    public HashSet<(string TaskId, long Version)> Renewing { get; } = [];
 
     public PriorityQueue<(string TaskId, long Version), long> Expiries { get; } = new();
 
@@ -271,10 +317,15 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
 
     public int Capacity(long now)
     {
-        while (Expiries.TryPeek(out var key, out var expiresAt) && (expiresAt <= now || !Outstanding.Contains(key)))
+        while (Expiries.TryPeek(out var key, out var expiresAt) && (expiresAt <= now || !Outstanding.ContainsKey(key)))
         {
             Expiries.Dequeue();
-            Outstanding.Remove(key);
+
+            // A renewed delivery has a later entry still queued.
+            if (Outstanding.TryGetValue(key, out var current) && current <= now)
+            {
+                Outstanding.Remove(key);
+            }
         }
 
         return Math.Max(0, maxInFlight - Outstanding.Count);
