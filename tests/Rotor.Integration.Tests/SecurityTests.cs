@@ -174,6 +174,70 @@ public sealed class SecurityTests : IDisposable
         });
     }
 
+    [Theory]
+    [InlineData("Grpc", "AllowCertificate")]
+    [InlineData("Grpc", "NoCertificate")]
+    [InlineData("Internal", "AllowCertificate")]
+    [InlineData("Internal", "delaycertificate")]
+    public async Task ServerNamesCannotMakeCertificatesOptional(string endpoint, string mode)
+    {
+        var ca = CreateAuthority("ca");
+        var server = Issue(ca, "node");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            var (node, _) = await StartNodeAsync("a", "https",
+                [.. MutualTls(server), $"--Kestrel:Endpoints:{endpoint}:Sni:*:ClientCertificateMode={mode}"]);
+            await node.DisposeAsync();
+        });
+
+        Assert.Contains($"{endpoint}:Sni:*:ClientCertificateMode", exception.Message);
+    }
+
+    [Fact]
+    public async Task ServerNamesKeepRequiringCertificates()
+    {
+        var ca = CreateAuthority("ca");
+        var server = Issue(ca, "node");
+        var (node, internalAddress) = await StartNodeAsync("a", "https",
+        [
+            .. MutualTls(server),
+            $"--Kestrel:Endpoints:Internal:Sni:*:Certificate:Path={server.Certificate}",
+            $"--Kestrel:Endpoints:Internal:Sni:*:Certificate:KeyPath={server.Key}",
+            "--Kestrel:Endpoints:Internal:Sni:*:ClientCertificateMode=RequireCertificate"
+        ]);
+        await using var _ = node;
+        var caPath = Path.Combine(_directory, "ca.crt");
+
+        using var anonymous = Connect(internalAddress, new ClusterCredentials { CaPath = caPath });
+        await ExpectAsync(StatusCode.Unavailable, () => AckAsync(new ClusterClient(anonymous)));
+
+        using var known = Connect(internalAddress, new ClusterCredentials
+        {
+            CaPath = caPath,
+            CertificatePath = server.Certificate,
+            KeyPath = server.Key
+        });
+        await AckAsync(new ClusterClient(known));
+    }
+
+    private string[] MutualTls((string Certificate, string Key) server)
+    {
+        var caPath = Path.Combine(_directory, "ca.crt");
+        return
+        [
+            $"--Kestrel:Endpoints:Grpc:Certificate:Path={server.Certificate}",
+            $"--Kestrel:Endpoints:Grpc:Certificate:KeyPath={server.Key}",
+            $"--Kestrel:Endpoints:Internal:Certificate:Path={server.Certificate}",
+            $"--Kestrel:Endpoints:Internal:Certificate:KeyPath={server.Key}",
+            $"--Rotor:Security:Client:ClientCaPath={caPath}",
+            $"--Rotor:Security:Cluster:CaPath={caPath}",
+            $"--Rotor:Security:Cluster:CertificatePath={server.Certificate}",
+            $"--Rotor:Security:Cluster:KeyPath={server.Key}",
+            "--Rotor:Security:Cluster:RequireClientCertificate=true"
+        ];
+    }
+
     private static GrpcChannel Connect(string address, ClusterCredentials credentials) =>
         new ClusterConnector(credentials).Connect(address);
 

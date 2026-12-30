@@ -17,6 +17,7 @@ internal static class RotorSecurity
         if (clientCa is not null)
         {
             RequireHttps(configuration[$"Kestrel:Endpoints:{PublicEndpoint}:Url"], "Client:ClientCaPath");
+            RefuseOptionalCertificates(configuration, PublicEndpoint);
         }
 
         X509ChainPolicy? nodeCa = null;
@@ -93,6 +94,7 @@ internal static class RotorSecurity
         }
 
         RequireHttps(configuration[$"Kestrel:Endpoints:{InternalEndpoint}:Url"], "Cluster:RequireClientCertificate");
+        RefuseOptionalCertificates(configuration, InternalEndpoint);
         return credentials is { CaPath: { } ca, CertificatePath: not null }
             ? PemCertificates.TrustOnly(ca)
             : throw new InvalidOperationException(
@@ -108,6 +110,20 @@ internal static class RotorSecurity
 
         https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
         https.OnAuthenticate = (_, tls) => tls.CertificateChainPolicy = authorities;
+    }
+
+    // Kestrel lets a server name's own mode replace the endpoint's.
+    private static void RefuseOptionalCertificates(IConfiguration configuration, string endpoint)
+    {
+        foreach (var name in configuration.GetSection($"Kestrel:Endpoints:{endpoint}:Sni").GetChildren())
+        {
+            if (name.GetValue<ClientCertificateMode?>("ClientCertificateMode")
+                is not (null or ClientCertificateMode.RequireCertificate))
+            {
+                throw new InvalidOperationException(
+                    $"{name.Path}:ClientCertificateMode must be RequireCertificate or unset, as Rotor:Security requires certificates.");
+            }
+        }
     }
 
     // Plaintext would silently leave the certificates unused.

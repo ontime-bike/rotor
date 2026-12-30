@@ -237,7 +237,7 @@ Each gRPC listener is a Kestrel endpoint. `Grpc` (:8080) serves clients. `Intern
 | `Cluster:RequireClientCertificate` | `Internal` requires a certificate issued by `CaPath`. |
 
 - TLS is on when an endpoint's `Url` is `https://`, with `Certificate:Path` and `Certificate:KeyPath` under `Kestrel:Endpoints:<name>`. For the internal port, `AdvertisedAddress` must be `https://` too, with a host name the certificate covers.
-- A node certificate used for mutual TLS needs both the server and client authentication usages. Give nodes a CA of their own: any certificate it signs is accepted as a node.
+- A node certificate used for mutual TLS needs both the server and client authentication usages. Give nodes a CA of their own: any certificate it signs is accepted as a node. Where certificates are required, a `Sni` entry may not set another `ClientCertificateMode`.
 - Everything is off by default. A token sent without TLS can be read on the network. Tokens are shared secrets, with no per-client identity, and changing one or a certificate needs a restart.
 - The health endpoints (:8081 and gRPC health) are not authenticated.
 
