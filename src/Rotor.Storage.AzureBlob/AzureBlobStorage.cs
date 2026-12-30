@@ -24,6 +24,9 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     // The service's limit on the blocks of one blob.
     internal int MaxSegmentBlocks { get; init; } = 50_000;
 
+    // Recovery reads each segment into one buffer. A larger batch gets a segment to itself.
+    internal long MaxSegmentBytes { get; init; } = 64 * 1024 * 1024;
+
     public async ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken)
     {
         await container.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
@@ -52,7 +55,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(
         int partitionId, long epoch, CancellationToken cancellationToken)
     {
-        var partition = new Partition(container, partitionId, epoch, MaxSegmentBlocks);
+        var partition = new Partition(container, partitionId, epoch, MaxSegmentBlocks, MaxSegmentBytes);
         await partition.TakeOverAsync(cancellationToken);
         return partition;
     }
@@ -60,7 +63,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     private sealed record Manifest(long Epoch, string? Snapshot, List<string> Segments);
 
     private sealed class Partition(
-        BlobContainerClient container, int partitionId, long epoch, int maxBlocks) : IPartitionStorage
+        BlobContainerClient container, int partitionId, long epoch, int maxBlocks, long maxBytes) : IPartitionStorage
     {
         // The service's limit on one append block.
         private const int MaxBlockBytes = 4 * 1024 * 1024;
@@ -71,6 +74,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
         private AppendBlobClient? _segment;
         private ETag _segmentTag;
         private int _blocks;
+        private long _bytes;
 
         private BlobClient ManifestBlob => container.GetBlobClient(_prefix + "manifest");
 
@@ -135,7 +139,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
         {
             // Decided for the whole batch, so that no record is split between two segments.
             var blocks = (batch.Length + MaxBlockBytes - 1) / MaxBlockBytes;
-            if (_segment is null || _blocks + blocks > maxBlocks)
+            if (_segment is null || _blocks + blocks > maxBlocks || _bytes + batch.Length > maxBytes)
             {
                 await StartSegmentAsync(cancellationToken);
             }
@@ -156,6 +160,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
                         cancellationToken);
                     _segmentTag = appended.Value.ETag;
                     _blocks++;
+                    _bytes += block.Length;
                 }
                 catch (RequestFailedException exception) when (exception.Status == 412)
                 {
@@ -200,6 +205,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
             _segment = segment;
             _segmentTag = created.Value.ETag;
             _blocks = 0;
+            _bytes = 0;
         }
 
         private async Task WriteManifestAsync(

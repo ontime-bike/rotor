@@ -71,6 +71,21 @@ public sealed class AzureBlobTests
     }
 
     [AzuriteFact]
+    public async Task SegmentsRotateBeforeExceedingTheSizeLimit()
+    {
+        var storage = new AzureBlobStorage(Azurite.ConnectionString, _container) { MaxSegmentBytes = 10 };
+        await storage.InitializeAsync(4, default);
+        await using var partition = await storage.OpenPartitionAsync(0, 1, default);
+
+        foreach (var batch in new[] { "aaaa", "bbbb", "cccc", "larger than the limit", "dddd" })
+        {
+            await partition.AppendWalAsync(Bytes(batch), default);
+        }
+
+        Assert.Equal(["aaaabbbb", "cccc", "larger than the limit", "dddd"], await ReadWalAsync(partition));
+    }
+
+    [AzuriteFact]
     public async Task ANewerOwnerFencesOffTheOldOne()
     {
         await Storage.InitializeAsync(4, default);
