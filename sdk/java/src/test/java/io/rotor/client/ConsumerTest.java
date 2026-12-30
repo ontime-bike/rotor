@@ -14,7 +14,10 @@ import io.rotor.v1.AckResult;
 import io.rotor.v1.AckStatus;
 import io.rotor.v1.ConsumeResponse;
 import io.rotor.v1.HeartbeatResult;
+import io.rotor.v1.TaskDelivery;
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -192,6 +195,37 @@ class ConsumerTest {
         stream.deliver("b", 30_000);
 
         assertEquals("b", stream.next(ACKS).getAcks().getAcks(0).getTaskId());
+    }
+
+    @Test
+    void renewsEveryTaskWhenMoreThanABatchIsDue() throws Exception {
+        CountDownLatch finish = new CountDownLatch(1);
+        client.consume("q", (task, context) -> {
+            finish.await();
+            return TaskResult.complete();
+        }, ConsumeOptions.builder()
+                .maxInFlight(1_200)
+                // Every task is due again by the next tick.
+                .heartbeatInterval(Duration.ofMillis(1))
+                .drainTimeout(Duration.ofMillis(500))
+                .build());
+        FakeServer.Stream stream = server.nextStream();
+        stream.next();
+        ConsumeResponse.Builder tasks = ConsumeResponse.newBuilder();
+        for (int i = 0; i < 1_200; i++) {
+            tasks.addTasks(TaskDelivery.newBuilder().setTaskId("t" + i).setVersion(1).setLeaseRemainingMs(30_000));
+        }
+        stream.respond(tasks.build());
+
+        Set<String> renewed = new HashSet<>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (renewed.size() < 1_200 && System.nanoTime() < deadline) {
+            var heartbeat = stream.next(HEARTBEAT).getHeartbeat();
+            assertTrue(heartbeat.getTasksCount() <= 500);
+            heartbeat.getTasksList().forEach(task -> renewed.add(task.getTaskId()));
+        }
+        assertEquals(1_200, renewed.size());
+        finish.countDown();
     }
 
     @Test

@@ -373,7 +373,8 @@ public final class RotorConsumer implements AutoCloseable {
                 task.heartbeatDue = now + task.interval;
                 heartbeat.addTasks(TaskRef.newBuilder().setTaskId(entry.getKey()).setVersion(task.version));
                 if (heartbeat.getTasksCount() == MAX_BATCH_ITEMS) {
-                    break;
+                    current.send(ConsumeRequest.newBuilder().setHeartbeat(heartbeat));
+                    heartbeat.clear();
                 }
             }
         }
