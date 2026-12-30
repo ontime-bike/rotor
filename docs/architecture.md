@@ -163,6 +163,8 @@ Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get o
 
 ---
 
+**C# consumer SDK (`Rotor.Client`).** `RotorClient` offers `EnqueueAsync`, `DeleteAsync` and `ConsumeAsync`, whose handler returns `TaskResult.Complete()` or `TaskResult.Reschedule(...)`. It runs at most `MaxInFlight` handlers, renews each lease at a third of its duration, batches acks, and reconnects with exponential backoff, after which it renews running tasks and resends unanswered acks. A handler's token is cancelled when its lease is lost or runs out, even while disconnected; the client times this from the `lease_remaining_ms` the server sends, so its clock need not match the server's. To stop, it sends `Drain`, so that the server delivers nothing more on the stream, and waits up to `DrainTimeout` for running handlers and their acks.
+
 ## 9. C# / .NET Solution Structure
 
 ```text
@@ -171,6 +173,7 @@ Rotor.sln
 │   └── architecture.md
 ├── src/
 │   ├── Rotor.Core/                 # TaskItem, CarouselIndex, PartitionEngine, core interfaces
+│   ├── Rotor.Client/               # C# consumer SDK
 │   ├── Rotor.Storage.Memory/       # In-memory IRotorStorage
 │   ├── Rotor.Storage.FileSystem/   # Local disk WAL + snapshots
 │   ├── Rotor.Storage.AzureBlob/    # Azure Blob WAL + snapshots

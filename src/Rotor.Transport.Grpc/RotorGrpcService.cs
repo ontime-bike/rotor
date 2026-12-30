@@ -83,6 +83,11 @@ public sealed class RotorGrpcService(
             {
                 while (await requestStream.MoveNext(closing.Token))
                 {
+                    if (requestStream.Current.Drain is not null)
+                    {
+                        dispatcher.Drain(session);
+                    }
+
                     foreach (var ack in requestStream.Current.Acks?.Acks ?? [])
                     {
                         // Acks run concurrently so that they can share a WAL flush.
@@ -168,6 +173,11 @@ public sealed class RotorGrpcService(
             {
                 dispatcher.CompleteRenew(session, task.TaskId, task.Version, outcome);
             }
+        }
+
+        if (result.Status == AckStatus.Accepted)
+        {
+            result.LeaseRemainingMs = dispatcher.RemainingMs(result.LeaseExpiresAtUnixMs);
         }
 
         session.Responses.Writer.TryWrite(new Outbound(Heartbeat: result));

@@ -35,6 +35,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Rotor.Storage.AzureBlob", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Rotor.Cluster.Distributed", "src\Rotor.Cluster.Distributed\Rotor.Cluster.Distributed.csproj", "{9C4F7A9B-B500-4695-8E5D-504BE42B7258}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Rotor.Client", "src\Rotor.Client\Rotor.Client.csproj", "{5B1E1EC3-058E-4307-8A45-ADD321967CCE}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -189,6 +191,18 @@ Global
 		{9C4F7A9B-B500-4695-8E5D-504BE42B7258}.Release|x64.Build.0 = Release|Any CPU
 		{9C4F7A9B-B500-4695-8E5D-504BE42B7258}.Release|x86.ActiveCfg = Release|Any CPU
 		{9C4F7A9B-B500-4695-8E5D-504BE42B7258}.Release|x86.Build.0 = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|x64.Build.0 = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Debug|x86.Build.0 = Debug|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|x64.ActiveCfg = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|x64.Build.0 = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|x86.ActiveCfg = Release|Any CPU
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -207,5 +221,6 @@ Global
 		{E24DCE18-DDDC-4CC4-A4FA-1A78B5CFCC26} = {D88752FA-2035-1995-94B3-BE75ECFB3AA3}
 		{703D921A-DF2B-4232-A3C6-B3088DE58A2A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{9C4F7A9B-B500-4695-8E5D-504BE42B7258} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{5B1E1EC3-058E-4307-8A45-ADD321967CCE} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

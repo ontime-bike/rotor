@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
@@ -17,6 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Rotor.Client\Rotor.Client.csproj" />
     <ProjectReference Include="..\..\src\Rotor.Host\Rotor.Host.csproj" />
   </ItemGroup>
 
