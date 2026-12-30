@@ -159,6 +159,28 @@ public sealed class SecurityTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ClientCertificatesAreSentWithTheirIntermediates()
+    {
+        // Names of their own keep the intermediate from being found in a certificate store.
+        var root = CreateAuthority("ca");
+        using var intermediate = CreateIntermediate(root, $"intermediate-{Guid.NewGuid():N}");
+        var server = Issue(root, "node");
+        var client = Issue(intermediate, "client");
+        File.AppendAllText(client.Certificate, "\n" + intermediate.ExportCertificatePem());
+        var (node, internalAddress) = await StartNodeAsync("a", "https", MutualTls(server));
+        await using var _ = node;
+
+        using var channel = Connect(internalAddress, new ClusterCredentials
+        {
+            CaPath = Path.Combine(_directory, "ca.crt"),
+            CertificatePath = client.Certificate,
+            KeyPath = client.Key
+        });
+
+        await AckAsync(new ClusterClient(channel));
+    }
+
     [Theory]
     [InlineData("--Rotor:Security:Client:ClientCaPath=")]
     [InlineData("--Rotor:Security:Cluster:CaPath=")]
@@ -303,6 +325,16 @@ public sealed class SecurityTests : IDisposable
         var authority = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
         File.WriteAllText(Path.Combine(_directory, $"{name}.crt"), authority.ExportCertificatePem());
         return authority;
+    }
+
+    private static X509Certificate2 CreateIntermediate(X509Certificate2 authority, string name)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var certificate = request.Create(
+            authority, DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow.AddHours(2), [5, 6, 7, 8]);
+        return certificate.CopyWithPrivateKey(key);
     }
 
     // Valid for the loopback address, as a server and as a client.

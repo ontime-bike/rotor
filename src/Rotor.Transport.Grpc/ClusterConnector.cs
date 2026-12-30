@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using Grpc.Net.Client;
 
 namespace Rotor.Transport.Grpc;
@@ -38,8 +39,11 @@ public sealed class ClusterConnector
         if (credentials?.CertificatePath is { Length: > 0 } certificate)
         {
             var key = credentials.KeyPath is { Length: > 0 } path ? path : certificate;
+            // Peers trust the authority, not the intermediates, which are sent from the same file.
+            var chain = new X509Certificate2Collection();
+            chain.ImportFromPemFile(certificate);
             _tls.ClientCertificateContext = SslStreamCertificateContext.Create(
-                PemCertificates.LoadWithKey(certificate, key), additionalCertificates: null, offline: true);
+                PemCertificates.LoadWithKey(certificate, key), [.. chain.Skip(1)], offline: true);
         }
     }
 
