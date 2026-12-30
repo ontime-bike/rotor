@@ -48,7 +48,8 @@ try
         },
         stop.Token);
 }
-catch (OperationCanceledException) when (stop.IsCancellationRequested)
+catch (Exception exception) when (stop.IsCancellationRequested
+    && exception is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled })
 {
 }
 
