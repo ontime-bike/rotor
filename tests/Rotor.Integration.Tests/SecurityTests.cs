@@ -58,6 +58,34 @@ public sealed class SecurityTests : IDisposable
         await EnqueueAsync(new Client(authorized), "task");
     }
 
+    [Theory]
+    [InlineData("Bearer client-token", true)]
+    [InlineData("bearer client-token", true)]
+    [InlineData("BEARER    client-token", true)]
+    [InlineData("Bearerclient-token", false)]
+    [InlineData("Bearer Client-Token", false)]
+    [InlineData("Bearer client-token extra", false)]
+    [InlineData("Basic client-token", false)]
+    [InlineData("client-token", false)]
+    [InlineData("Bearer ", false)]
+    public async Task TheBearerSchemeFollowsHttpRules(string authorization, bool accepted)
+    {
+        await using var host = await TestHost.StartAsync($"--Rotor:Security:Client:Token={ClientToken}");
+
+        async Task CallAsync() => await host.Client.EnqueueAsync(
+            new EnqueueRequest { Tasks = { new NewTask { TaskId = "task" } } },
+            new Metadata { { "authorization", authorization } });
+
+        if (accepted)
+        {
+            await CallAsync();
+        }
+        else
+        {
+            await ExpectAsync(StatusCode.Unauthenticated, CallAsync);
+        }
+    }
+
     [Fact]
     public async Task ClusterCallsNeedTheClusterToken()
     {

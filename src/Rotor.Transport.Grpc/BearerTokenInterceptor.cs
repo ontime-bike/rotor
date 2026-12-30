@@ -8,7 +8,7 @@ namespace Rotor.Transport.Grpc;
 /// <summary>Rejects calls that do not carry the shared token.</summary>
 public sealed class BearerTokenInterceptor(string token) : Interceptor
 {
-    private readonly byte[] _expected = Hash($"Bearer {token}");
+    private readonly byte[] _expected = Hash(token);
 
     public override Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
         TRequest request, ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
@@ -51,8 +51,10 @@ public sealed class BearerTokenInterceptor(string token) : Interceptor
 
     private void Authenticate(ServerCallContext context)
     {
+        // RFC 9110: the scheme ignores case, and one or more spaces follow it.
         var sent = context.RequestHeaders.GetValue("authorization") ?? "";
-        if (!CryptographicOperations.FixedTimeEquals(Hash(sent), _expected))
+        if (!sent.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            || !CryptographicOperations.FixedTimeEquals(Hash(sent["Bearer ".Length..].TrimStart(' ')), _expected))
         {
             throw new RpcException(new Status(StatusCode.Unauthenticated, "A valid bearer token is required."));
         }
