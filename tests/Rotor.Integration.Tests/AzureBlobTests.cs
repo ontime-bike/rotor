@@ -48,6 +48,29 @@ public sealed class AzureBlobTests
     }
 
     [AzuriteFact]
+    public async Task ABatchThatDoesNotFitTheBlockLimitStartsANewSegment()
+    {
+        var storage = new AzureBlobStorage(Azurite.ConnectionString, _container) { MaxSegmentBlocks = 2 };
+        await storage.InitializeAsync(4, default);
+        var small = new byte[10];
+        var large = new byte[5 * 1024 * 1024];
+        Random.Shared.NextBytes(large);
+        await using var partition = await storage.OpenPartitionAsync(0, 1, default);
+
+        await partition.AppendWalAsync(small, default);
+        await partition.AppendWalAsync(large, default);
+
+        var segments = new List<byte[]>();
+        await foreach (var segment in partition.ReadWalAsync(default))
+        {
+            segments.Add(segment.ToArray());
+        }
+
+        Assert.Equal([small.Length, large.Length], segments.Select(s => s.Length));
+        Assert.True(segments[1].AsSpan().SequenceEqual(large));
+    }
+
+    [AzuriteFact]
     public async Task ANewerOwnerFencesOffTheOldOne()
     {
         await Storage.InitializeAsync(4, default);

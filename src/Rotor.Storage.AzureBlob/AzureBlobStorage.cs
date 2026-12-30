@@ -21,6 +21,9 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     {
     }
 
+    // The service's limit on the blocks of one blob.
+    internal int MaxSegmentBlocks { get; init; } = 50_000;
+
     public async ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken)
     {
         await container.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
@@ -49,18 +52,18 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(
         int partitionId, long epoch, CancellationToken cancellationToken)
     {
-        var partition = new Partition(container, partitionId, epoch);
+        var partition = new Partition(container, partitionId, epoch, MaxSegmentBlocks);
         await partition.TakeOverAsync(cancellationToken);
         return partition;
     }
 
     private sealed record Manifest(long Epoch, string? Snapshot, List<string> Segments);
 
-    private sealed class Partition(BlobContainerClient container, int partitionId, long epoch) : IPartitionStorage
+    private sealed class Partition(
+        BlobContainerClient container, int partitionId, long epoch, int maxBlocks) : IPartitionStorage
     {
-        // The service limits for one append block and for the blocks of one blob.
+        // The service's limit on one append block.
         private const int MaxBlockBytes = 4 * 1024 * 1024;
-        private const int MaxBlocks = 50_000;
 
         private readonly string _prefix = string.Create(CultureInfo.InvariantCulture, $"partitions/{partitionId}/");
         private Manifest _manifest = new(epoch, null, []);
@@ -130,14 +133,16 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
 
         public async ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken)
         {
-            // A batch split over blocks can be cut short by a crash, which recovery reads as a torn tail.
+            // Decided for the whole batch, so that no record is split between two segments.
+            var blocks = (batch.Length + MaxBlockBytes - 1) / MaxBlockBytes;
+            if (_segment is null || _blocks + blocks > maxBlocks)
+            {
+                await StartSegmentAsync(cancellationToken);
+            }
+
+            // A crash between blocks leaves a torn tail, which recovery drops.
             for (var offset = 0; offset < batch.Length; offset += MaxBlockBytes)
             {
-                if (_segment is null || _blocks >= MaxBlocks)
-                {
-                    await StartSegmentAsync(cancellationToken);
-                }
-
                 var block = batch.Slice(offset, Math.Min(MaxBlockBytes, batch.Length - offset));
                 try
                 {
