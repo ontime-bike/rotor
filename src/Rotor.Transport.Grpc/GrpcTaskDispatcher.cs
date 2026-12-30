@@ -8,9 +8,10 @@ using Rotor.Transport.Grpc.V1;
 namespace Rotor.Transport.Grpc;
 
 /// <summary>
-/// Spreads tasks round-robin over the connected consumers that have capacity, and waits while none has.
+/// Spreads tasks round-robin over the connected consumers that have capacity. Partitions reserve that capacity before
+/// leasing tasks, so nothing is leased while no consumer has room.
 /// </summary>
-public sealed class GrpcTaskDispatcher : ITaskDispatcher
+public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
 {
     private static readonly Counter<long> Sent = RotorMetrics.Meter.CreateCounter<long>("rotor.transport.tasks_sent");
     private static readonly UpDownCounter<int> Consumers =
@@ -18,43 +19,106 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher
 
     private readonly Lock _gate = new();
     private readonly List<ConsumerSession> _sessions = [];
+    private readonly Queue<(TaskCompletionSource<int> Granted, int Max)> _waiting = new();
     private readonly TimeProvider _time;
+    private readonly ITimer _expiryTimer;
+    private int _reserved;
     private TaskCompletionSource _capacityChanged = NewSignal();
     private int _next;
 
-    public GrpcTaskDispatcher(TimeProvider time) => _time = time;
+    public GrpcTaskDispatcher(TimeProvider time)
+    {
+        _time = time;
+
+        // Lease expiry frees capacity without any event to react to.
+        _expiryTimer = time.CreateTimer(
+            _ =>
+            {
+                lock (_gate)
+                {
+                    Grant();
+                }
+            },
+            null,
+            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1));
+    }
+
+    public async ValueTask<int> ReserveAsync(int max, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+        var granted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            _waiting.Enqueue((granted, max));
+            Grant();
+        }
+
+        using var registration = cancellationToken.Register(() => granted.TrySetCanceled(cancellationToken));
+        return await granted.Task;
+    }
+
+    public void Unreserve(int count)
+    {
+        lock (_gate)
+        {
+            Consume(count);
+            Signal();
+        }
+    }
+
+    public void Dispose() => _expiryTimer.Dispose();
 
     public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         var index = 0;
-        while (true)
+        try
         {
-            Task capacityChanged;
-            lock (_gate)
+            while (true)
             {
-                var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
-                for (; index < batch.Count; index++)
+                Task capacityChanged;
+                lock (_gate)
                 {
-                    var dispatch = batch[index];
-
-                    // An expired attempt is redelivered by the lease sweep.
-                    if (dispatch.LeaseExpiresAtUnixMs > now && !TrySend(dispatch, now))
+                    var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+                    for (; index < batch.Count; index++)
                     {
-                        break;
+                        var dispatch = batch[index];
+
+                        // An expired attempt is redelivered by the lease sweep.
+                        if (dispatch.LeaseExpiresAtUnixMs <= now)
+                        {
+                            Consume(1);
+                            Grant();
+                        }
+                        else if (TrySend(dispatch, now))
+                        {
+                            Consume(1);
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
+
+                    if (index == batch.Count)
+                    {
+                        return;
+                    }
+
+                    capacityChanged = _capacityChanged.Task;
                 }
 
-                if (index == batch.Count)
-                {
-                    return;
-                }
-
-                capacityChanged = _capacityChanged.Task;
+                // Also wakes to reclaim the capacity held by expired leases.
+                await Task.WhenAny(capacityChanged, Task.Delay(TimeSpan.FromSeconds(1), _time, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
             }
-
-            // Also wakes to reclaim the capacity held by expired leases.
-            await Task.WhenAny(capacityChanged, Task.Delay(TimeSpan.FromSeconds(1), _time, cancellationToken));
-            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            if (index < batch.Count)
+            {
+                Unreserve(batch.Count - index);
+            }
         }
     }
 
@@ -124,7 +188,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher
         for (var i = 0; i < _sessions.Count; i++)
         {
             var session = _sessions[_next = (_next + 1) % _sessions.Count];
-            if (!session.HasCapacity(now))
+            if (session.Capacity(now) == 0)
             {
                 continue;
             }
@@ -148,8 +212,42 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher
         return false;
     }
 
+    // Clamped because DispatchAsync also accepts tasks that nothing was reserved for.
+    private void Consume(int count) => _reserved = Math.Max(0, _reserved - count);
+
+    /// <summary>Hands free capacity that is not yet reserved to the longest waiting partitions.</summary>
+    private void Grant()
+    {
+        while (_waiting.TryPeek(out var next))
+        {
+            if (!next.Granted.Task.IsCompleted)
+            {
+                var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+                long free = -_reserved;
+                foreach (var session in _sessions)
+                {
+                    free += session.Capacity(now);
+                }
+
+                if (free <= 0)
+                {
+                    return;
+                }
+
+                var count = (int)Math.Min(free, next.Max);
+                if (next.Granted.TrySetResult(count))
+                {
+                    _reserved += count;
+                }
+            }
+
+            _waiting.Dequeue();
+        }
+    }
+
     private void Signal()
     {
+        Grant();
         _capacityChanged.TrySetResult();
         _capacityChanged = NewSignal();
     }
@@ -171,7 +269,7 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
 
     public Channel<Outbound> Responses { get; } = Channel.CreateUnbounded<Outbound>();
 
-    public bool HasCapacity(long now)
+    public int Capacity(long now)
     {
         while (Expiries.TryPeek(out var key, out var expiresAt) && (expiresAt <= now || !Outstanding.Contains(key)))
         {
@@ -179,6 +277,6 @@ internal sealed class ConsumerSession(string consumer, int maxInFlight)
             Outstanding.Remove(key);
         }
 
-        return Outstanding.Count < maxInFlight;
+        return Math.Max(0, maxInFlight - Outstanding.Count);
     }
 }

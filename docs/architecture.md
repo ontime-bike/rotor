@@ -73,12 +73,12 @@ Each partition maintains a `CarouselIndex` in memory:
 - **Occupied-slot index**: `PriorityQueue<long, long>` (min-heap of non-empty `slotId`s) paired with a `HashSet<long>` to prevent duplicate heap entries.
 
 ### Dispatch Loop
-On each tick (or immediately when a due task is inserted):
+On each tick (or immediately when a due task is inserted, or consumer capacity frees up):
 1. Compute `currentSlot = nowUnixMs / SlotGranularityMs`.
 2. While the min-heap's minimum `slotId <= currentSlot`:
    - Take the slot's tasks with `ScheduleAtUnixMs <= now`, oldest first; later tasks of the current slot stay until due.
    - Pop `slotId` once the slot is empty.
-   - Transition each task to `InFlight` and emit to `ITaskDispatcher`.
+   - Transition each task to `InFlight` and emit to `ITaskDispatcher`, up to the room reserved on it beforehand.
 
 ### Handling Past Rescheduling
 When a consumer reschedules a task with `newScheduleAt < now`:
@@ -142,6 +142,8 @@ Because partitions are self-contained, the core engine is identical in both mode
 ## 8. Transport Abstraction (`ITaskDispatcher`)
 
 Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
+
+Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers sharing a node compete for tasks. A partition first reserves room with `ReserveAsync` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a partition, not across them.
 
 - **`Rotor.Transport.Grpc` (Primary)**: Direct bidirectional gRPC streaming between Rotor and consumers. Eliminates broker disk-persistence/ACK overhead in the hot path and maximizes throughput.
 - **`Rotor.Transport.RabbitMq` (Optional)**: Batched publishes and reschedule consumption for incremental migration from existing RabbitMQ-based consumers.

@@ -4,7 +4,9 @@ using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Rotor.Core;
 using Rotor.Host;
 using Rotor.Transport.Grpc.V1;
 using Client = Rotor.Transport.Grpc.V1.Rotor.RotorClient;
@@ -25,6 +27,8 @@ internal sealed class TestHost : IAsyncDisposable
     }
 
     public Client Client { get; }
+
+    public RotorNode Node => _app.Services.GetRequiredService<RotorNodeService>().Node;
 
     public GrpcChannel Channel => _channel;
 
