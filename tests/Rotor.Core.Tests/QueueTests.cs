@@ -109,6 +109,31 @@ public sealed class QueueTests
     }
 
     [Fact]
+    public async Task ATaskIdReusedBeforeThePurgeDoesNotRepeatTheDeletedTasksVersion()
+    {
+        var storage = new FaultyStorage(new MemoryStorage());
+        var clock = TestNode.Clock();
+        await using var node = await TestNode.StartAsync(
+            storage, new RecordingDispatcher(), clock, TestNode.Options());
+        await AddAsync(node, "q", "a");
+
+        // Holds the partition loop in a flush, so that the next enqueue is queued before it sees the deletion.
+        storage.Gate = new TaskCompletionSource();
+        var blocker = AddAsync(node, "q", "blocker");
+        await Task.Delay(200);
+        await node.DeleteQueueAsync("q");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await node.CreateQueueAsync("q");
+        var reused = AddAsync(node, "q", "a");
+        await Task.Delay(200);
+        storage.Gate.SetResult();
+
+        await blocker;
+        Assert.True(await reused);
+        Assert.Equal(2, (await node.GetAsync("q", "a"))!.Version);
+    }
+
+    [Fact]
     public async Task AQueueWithoutRoomDoesNotHoldBackTheOthers()
     {
         var clock = TestNode.Clock();

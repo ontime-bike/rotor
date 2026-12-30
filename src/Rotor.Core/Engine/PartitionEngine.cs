@@ -144,6 +144,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                     return false;
                 }
 
+                PurgeStaleTask(queue, taskId);
                 var task = new TaskItem(
                     queue, taskId, copy, scheduleAtUnixMs, _deletedVersion + 1, TaskState.Scheduled, null);
                 Commit(WalEntryType.Enqueue, task, copy);
@@ -444,6 +445,21 @@ public sealed class PartitionEngine : IAsyncDisposable
 
         _catalogVersion = version;
         return false;
+    }
+
+    /// <summary>
+    /// Deletes a task of an earlier queue of this name that is yet to be purged, so that the new one's version
+    /// starts above it.
+    /// </summary>
+    private void PurgeStaleTask(QueueId queue, string taskId)
+    {
+        foreach (var (id, stale) in _queues)
+        {
+            if (id.Name == queue.Name && id != queue && stale.TaskIds.Contains(taskId))
+            {
+                Commit(WalEntryType.Delete, _tasks[(id, taskId)], null);
+            }
+        }
     }
 
     private void Retire(QueueState queue)
