@@ -57,6 +57,36 @@ public sealed class QueueTests
         await Assert.ThrowsAsync<QueueNotFoundException>(() => node.RenewLeaseAsync("nope", "a", 1));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConcurrentLookupsOfAnUncachedQueueListTheStorageOnce(bool exists)
+    {
+        var storage = new FaultyStorage(new MemoryStorage());
+        var catalog = new QueueCatalog(storage, TestNode.Clock());
+        if (exists)
+        {
+            await storage.CreateQueueAsync(new QueueId("new", 1), default);
+        }
+
+        storage.ListGate = new TaskCompletionSource();
+        var lookups = Enumerable.Range(0, 20).Select(_ => catalog.ResolveAsync("new").AsTask()).ToArray();
+        storage.ListGate.SetResult();
+        var found = Task.WhenAll(lookups);
+
+        if (exists)
+        {
+            Assert.All(await found, id => Assert.Equal(new QueueId("new", 1), id));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<QueueNotFoundException>(() => found);
+        }
+
+        // The listing the first one started, and one more for those that arrived during it.
+        Assert.InRange(storage.Listings, 1, 2);
+    }
+
     [Fact]
     public async Task TaskIdsAreScopedToTheirQueue()
     {

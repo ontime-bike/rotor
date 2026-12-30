@@ -11,6 +11,8 @@ public sealed class QueueCatalog(IRotorStorage storage, TimeProvider time)
     private readonly SemaphoreSlim _refreshing = new(1);
     private volatile Dictionary<string, long> _queues = new(StringComparer.Ordinal);
     private volatile int _version;
+    private int _listingsStarted;
+    private int _lastListing;
 
     /// <summary>Raised with the name of each queue found to be deleted.</summary>
     public event Action<string>? Removed;
@@ -25,12 +27,22 @@ public sealed class QueueCatalog(IRotorStorage storage, TimeProvider time)
     internal bool Contains(QueueId queue) =>
         _queues.TryGetValue(queue.Name, out var generation) && generation == queue.Generation;
 
-    public async Task RefreshAsync(CancellationToken cancellationToken = default)
+    public Task RefreshAsync(CancellationToken cancellationToken = default) =>
+        RefreshAsync(int.MaxValue, cancellationToken);
+
+    /// <summary>Does nothing if a listing started after the first <paramref name="seen"/> ones has succeeded.</summary>
+    private async Task RefreshAsync(int seen, CancellationToken cancellationToken)
     {
         List<string> removed = [];
         await _refreshing.WaitAsync(cancellationToken);
         try
         {
+            if (_lastListing > seen)
+            {
+                return;
+            }
+
+            var listing = Interlocked.Increment(ref _listingsStarted);
             var next = (await storage.ListQueuesAsync(cancellationToken))
                 .ToDictionary(q => q.Name, q => q.Generation, StringComparer.Ordinal);
             var previous = _queues;
@@ -42,6 +54,8 @@ public sealed class QueueCatalog(IRotorStorage storage, TimeProvider time)
                 _queues = next;
                 _version++;
             }
+
+            _lastListing = listing;
         }
         finally
         {
@@ -54,9 +68,10 @@ public sealed class QueueCatalog(IRotorStorage storage, TimeProvider time)
     /// <summary>Looks in storage for a queue that is not cached, as another node may have just created it.</summary>
     public async ValueTask<QueueId> ResolveAsync(string name, CancellationToken cancellationToken = default)
     {
+        var seen = Volatile.Read(ref _listingsStarted);
         if (!_queues.TryGetValue(name, out var generation))
         {
-            await RefreshAsync(cancellationToken);
+            await RefreshAsync(seen, cancellationToken);
             if (!_queues.TryGetValue(name, out generation))
             {
                 throw new QueueNotFoundException(name);

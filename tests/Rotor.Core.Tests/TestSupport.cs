@@ -95,8 +95,22 @@ internal sealed class FaultyStorage(IRotorStorage inner) : IRotorStorage
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
         inner.InitializeAsync(partitionCount, cancellationToken);
 
-    public ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken) =>
-        inner.ListQueuesAsync(cancellationToken);
+    private int _listings;
+
+    public int Listings => _listings;
+
+    public TaskCompletionSource? ListGate { get; set; }
+
+    public async ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _listings);
+        if (ListGate is { } gate)
+        {
+            await gate.Task;
+        }
+
+        return await inner.ListQueuesAsync(cancellationToken);
+    }
 
     public ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken) =>
         inner.CreateQueueAsync(queue, cancellationToken);
