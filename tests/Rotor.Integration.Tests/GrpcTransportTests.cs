@@ -137,9 +137,10 @@ public sealed class GrpcTransportTests
         await consumer.NextTaskAsync();
 
         var next = consumer.NextTaskAsync();
-        var stopping = host.DisposeAsync().AsTask();
+        // Read the status before the connection closes, which can reach the client first.
+        host.BeginShutdown();
         var exception = await Assert.ThrowsAsync<RpcException>(() => next);
-        await stopping.WaitAsync(TimeSpan.FromSeconds(10));
+        await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(StatusCode.Unavailable, exception.StatusCode);
     }

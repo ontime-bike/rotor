@@ -74,6 +74,9 @@ internal sealed class TestHost : IAsyncDisposable
             }
         });
 
+    /// <summary>Announces the shutdown without yet closing connections.</summary>
+    public void BeginShutdown() => _app.Lifetime.StopApplication();
+
     public async ValueTask DisposeAsync()
     {
         await _app.StopAsync();
