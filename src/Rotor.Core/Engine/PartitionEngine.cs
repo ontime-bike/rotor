@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
@@ -22,14 +23,15 @@ public sealed class PartitionEngine : IAsyncDisposable
     private readonly IPartitionStorage? _storage;
 
     private readonly Channel<Command> _commands;
-    private readonly Channel<TaskDispatch> _outbound = Channel.CreateUnbounded<TaskDispatch>(
-        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly CancellationTokenSource _dispatchCancellation = new();
 
-    private readonly Dictionary<string, TaskItem> _tasks = new(StringComparer.Ordinal);
-    private readonly CarouselIndex _carousel;
-    private readonly PriorityQueue<(string TaskId, long Version), long> _leases = new();
-    private int _inFlight;
+    private readonly QueueCatalog _catalog;
+    private readonly Dictionary<(QueueId Queue, string TaskId), TaskItem> _tasks = [];
+    // Written only by the run loop; concurrent so that metrics can enumerate it.
+    private readonly ConcurrentDictionary<QueueId, QueueState> _queues = new();
+    private readonly List<Task> _retired = [];
+    private int _catalogVersion = -1;
+    private readonly PriorityQueue<(QueueId Queue, string TaskId, long Version), long> _leases = new();
     private long _deletedVersion;
 
     private readonly MemoryStream _walBuffer = new();
@@ -40,23 +42,16 @@ public sealed class PartitionEngine : IAsyncDisposable
     private long _lastSnapshotAt;
 
     private readonly List<Command> _pendingCommands = [];
-    private readonly List<TaskDispatch> _pendingDispatches = [];
-
-    private Task<int>? _reservation;
+    private readonly List<(QueueState Queue, TaskDispatch Task)> _pendingDispatches = [];
 
     private Task _loop = Task.CompletedTask;
-    private Task _pump = Task.CompletedTask;
     private Exception? _fault;
     private int _disposed;
 
-    private volatile int _scheduledGauge;
-    private volatile int _inFlightGauge;
-
     internal int PartitionId => _partitionId;
 
-    internal int ScheduledCount => _scheduledGauge;
-
-    internal int InFlightCount => _inFlightGauge;
+    internal IEnumerable<(string Queue, int Scheduled, int InFlight)> QueueGauges =>
+        _queues.Select(q => (q.Key.Name, q.Value.ScheduledGauge, q.Value.InFlightGauge));
 
     /// <summary>True once a storage or internal failure has stopped the partition.</summary>
     public bool IsFaulted => _fault is not null;
@@ -67,9 +62,11 @@ public sealed class PartitionEngine : IAsyncDisposable
         RotorOptions options,
         IPartitionStorage? storage,
         ITaskDispatcher dispatcher,
+        QueueCatalog catalog,
         TimeProvider time,
         ILogger logger)
     {
+        _catalog = catalog;
         _partitionId = partitionId;
         _epoch = epoch;
         _options = options;
@@ -77,7 +74,6 @@ public sealed class PartitionEngine : IAsyncDisposable
         _dispatcher = dispatcher;
         _time = time;
         _logger = logger;
-        _carousel = new CarouselIndex(options.SlotGranularityMs);
         _commands = Channel.CreateBounded<Command>(
             new BoundedChannelOptions(options.ChannelCapacity) { SingleReader = true });
     }
@@ -93,6 +89,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         RotorOptions options,
         IRotorStorage storage,
         ITaskDispatcher dispatcher,
+        QueueCatalog catalog,
         TimeProvider time,
         ILogger logger,
         CancellationToken cancellationToken = default)
@@ -100,10 +97,13 @@ public sealed class PartitionEngine : IAsyncDisposable
         var partitionStorage = options.Durability.Mode == DurabilityMode.None
             ? null
             : await storage.OpenPartitionAsync(partitionId, epoch, cancellationToken);
-        var engine = new PartitionEngine(partitionId, epoch, options, partitionStorage, dispatcher, time, logger);
+        var engine = new PartitionEngine(partitionId, epoch, options, partitionStorage, dispatcher, catalog, time, logger);
         try
         {
             await engine.RecoverAsync(cancellationToken);
+
+            // Listed after recovery, so that a queue it lacks has certainly been deleted.
+            await catalog.RefreshAsync(cancellationToken);
         }
         catch
         {
@@ -116,37 +116,46 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
 
         engine._lastSnapshotAt = engine.Now;
-        engine._pump = Task.Run(engine.PumpDispatchesAsync, CancellationToken.None);
         engine._loop = Task.Run(engine.RunAsync, CancellationToken.None);
         RotorMetrics.Partitions.TryAdd(engine, 0);
         return engine;
     }
 
     /// <summary>Returns false if the task already exists.</summary>
-    public Task<bool> EnqueueAsync(
+    public async Task<bool> EnqueueAsync(
+        QueueId queue,
         string taskId,
         ReadOnlyMemory<byte> payload,
         long scheduleAtUnixMs,
         CancellationToken cancellationToken = default)
     {
         var copy = payload.ToArray();
-        return SubmitAsync(
+        return await SubmitAsync<bool?>(
             () =>
             {
-                if (_tasks.ContainsKey(taskId))
+                // A task added after its queue was purged would stay for good.
+                if (!_catalog.Contains(queue))
+                {
+                    return null;
+                }
+
+                if (_tasks.ContainsKey((queue, taskId)))
                 {
                     return false;
                 }
 
-                var task = new TaskItem(taskId, copy, scheduleAtUnixMs, _deletedVersion + 1, TaskState.Scheduled, null);
+                PurgeStaleTask(queue, taskId);
+                var task = new TaskItem(
+                    queue, taskId, copy, scheduleAtUnixMs, _deletedVersion + 1, TaskState.Scheduled, null);
                 Commit(WalEntryType.Enqueue, task, copy);
-                RotorMetrics.Enqueued.Add(1);
+                RotorMetrics.Enqueued.Add(1, RotorMetrics.QueueTag(queue.Name));
                 return true;
             },
-            cancellationToken);
+            cancellationToken) ?? throw new QueueNotFoundException(queue.Name);
     }
 
     public Task<RescheduleResult> RescheduleAsync(
+        QueueId queue,
         string taskId,
         long expectedVersion,
         long newScheduleAtUnixMs,
@@ -157,22 +166,23 @@ public sealed class PartitionEngine : IAsyncDisposable
         return SubmitAsync(
             () =>
             {
-                if (!_tasks.TryGetValue(taskId, out var task))
+                if (!_tasks.TryGetValue((queue, taskId), out var task))
                 {
-                    return Rejected(RescheduleResult.NotFound);
+                    return Rejected(queue, RescheduleResult.NotFound);
                 }
 
                 if (task.Version != expectedVersion)
                 {
-                    return Rejected(RescheduleResult.VersionMismatch);
+                    return Rejected(queue, RescheduleResult.VersionMismatch);
                 }
 
                 if (task.State != TaskState.InFlight)
                 {
-                    return Rejected(RescheduleResult.NotInFlight);
+                    return Rejected(queue, RescheduleResult.NotInFlight);
                 }
 
                 var next = new TaskItem(
+                    queue,
                     taskId,
                     copy ?? task.Payload,
                     newScheduleAtUnixMs,
@@ -180,7 +190,10 @@ public sealed class PartitionEngine : IAsyncDisposable
                     TaskState.Scheduled,
                     null);
                 Commit(WalEntryType.Reschedule, next, copy is null ? null : (ReadOnlyMemory<byte>?)copy);
-                RotorMetrics.Rescheduled.Add(1, new KeyValuePair<string, object?>("in_past", newScheduleAtUnixMs < Now));
+                RotorMetrics.Rescheduled.Add(
+                    1,
+                    new KeyValuePair<string, object?>("in_past", newScheduleAtUnixMs < Now),
+                    RotorMetrics.QueueTag(queue.Name));
                 return RescheduleResult.Accepted;
             },
             cancellationToken);
@@ -188,13 +201,14 @@ public sealed class PartitionEngine : IAsyncDisposable
 
     /// <summary>Restarts the lease of an in-flight task, keeping its version.</summary>
     public Task<LeaseRenewal> RenewLeaseAsync(
+        QueueId queue,
         string taskId,
         long expectedVersion,
         CancellationToken cancellationToken = default) =>
         SubmitAsync(
             () =>
             {
-                if (!_tasks.TryGetValue(taskId, out var task))
+                if (!_tasks.TryGetValue((queue, taskId), out var task))
                 {
                     return new LeaseRenewal(RescheduleResult.NotFound);
                 }
@@ -217,18 +231,19 @@ public sealed class PartitionEngine : IAsyncDisposable
             },
             cancellationToken);
 
-    private static RescheduleResult Rejected(RescheduleResult result)
+    private static RescheduleResult Rejected(QueueId queue, RescheduleResult result)
     {
-        RotorMetrics.RescheduleRejected.Add(1, new KeyValuePair<string, object?>("reason", result.ToString()));
+        RotorMetrics.RescheduleRejected.Add(
+            1, new KeyValuePair<string, object?>("reason", result.ToString()), RotorMetrics.QueueTag(queue.Name));
         return result;
     }
 
     /// <summary>Returns false if the task does not exist or is at another version.</summary>
-    public Task<bool> DeleteAsync(string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
+    public Task<bool> DeleteAsync(QueueId queue, string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
         SubmitAsync(
             () =>
             {
-                if (!_tasks.TryGetValue(taskId, out var task) || task.Version != expectedVersion)
+                if (!_tasks.TryGetValue((queue, taskId), out var task) || task.Version != expectedVersion)
                 {
                     return false;
                 }
@@ -238,11 +253,14 @@ public sealed class PartitionEngine : IAsyncDisposable
             },
             cancellationToken);
 
-    public Task<TaskItem?> GetAsync(string taskId, CancellationToken cancellationToken = default) =>
-        SubmitAsync(() => _tasks.GetValueOrDefault(taskId), cancellationToken);
+    public Task<TaskItem?> GetAsync(QueueId queue, string taskId, CancellationToken cancellationToken = default) =>
+        SubmitAsync(() => _tasks.GetValueOrDefault((queue, taskId)), cancellationToken);
 
     public Task<PartitionStats> GetStatsAsync(CancellationToken cancellationToken = default) =>
-        SubmitAsync(() => new PartitionStats(_carousel.Count, _inFlight), cancellationToken);
+        SubmitAsync(
+            () => new PartitionStats(
+                _queues.Values.Sum(q => q.Carousel.Count), _queues.Values.Sum(q => q.InFlight)),
+            cancellationToken);
 
     /// <summary>Applies the queued commands, flushes the WAL and releases the storage.</summary>
     public async ValueTask DisposeAsync()
@@ -261,7 +279,8 @@ public sealed class PartitionEngine : IAsyncDisposable
         finally
         {
             await _dispatchCancellation.CancelAsync();
-            await _pump;
+            await Task.WhenAll(
+                _retired.Concat(_queues.Values.Select(q => q.Pump ?? Task.CompletedTask)));
             if (_storage is not null)
             {
                 await _storage.DisposeAsync();
@@ -307,7 +326,7 @@ public sealed class PartitionEngine : IAsyncDisposable
             _deletedVersion = snapshot.DeletedVersion;
             foreach (var task in snapshot.Tasks)
             {
-                Apply(task.TaskId, task);
+                Apply((task.Queue, task.TaskId), task);
             }
         }
 
@@ -337,32 +356,37 @@ public sealed class PartitionEngine : IAsyncDisposable
     {
         if (entry.Type == WalEntryType.Delete)
         {
-            Apply(entry.TaskId, null);
+            Apply((entry.Queue, entry.TaskId), null);
             return;
         }
 
         var payload = entry.Payload
-            ?? (_tasks.TryGetValue(entry.TaskId, out var current)
+            ?? (_tasks.TryGetValue((entry.Queue, entry.TaskId), out var current)
                 ? current.Payload
                 : throw new InvalidDataException($"WAL refers to unknown task '{entry.TaskId}'."));
         var state = entry.Type == WalEntryType.Dispatch ? TaskState.InFlight : TaskState.Scheduled;
         Apply(
-            entry.TaskId,
-            new TaskItem(entry.TaskId, payload, entry.ScheduleAtUnixMs, entry.Version, state, entry.LeaseExpiresAtUnixMs));
+            (entry.Queue, entry.TaskId),
+            new TaskItem(entry.Queue, entry.TaskId, payload, entry.ScheduleAtUnixMs, entry.Version, state, entry.LeaseExpiresAtUnixMs));
     }
 
     /// <summary>Replaces a task (null removes it) and keeps the indexes in step.</summary>
-    private void Apply(string taskId, TaskItem? next)
+    private void Apply((QueueId Queue, string TaskId) key, TaskItem? next)
     {
-        if (_tasks.TryGetValue(taskId, out var previous))
+        if (!_queues.TryGetValue(key.Queue, out var queue))
+        {
+            queue = _queues[key.Queue] = new QueueState(key.Queue, _options.SlotGranularityMs);
+        }
+
+        if (_tasks.TryGetValue(key, out var previous))
         {
             if (previous.State == TaskState.InFlight)
             {
-                _inFlight--;
+                queue.InFlight--;
             }
             else
             {
-                _carousel.Remove(taskId, previous.ScheduleAtUnixMs);
+                queue.Carousel.Remove(key.TaskId, previous.ScheduleAtUnixMs);
             }
         }
 
@@ -370,25 +394,103 @@ public sealed class PartitionEngine : IAsyncDisposable
         {
             // A reused ID must not accept acknowledgments meant for the deleted task.
             _deletedVersion = Math.Max(_deletedVersion, previous?.Version ?? 0);
-            _tasks.Remove(taskId);
+            _tasks.Remove(key);
+            queue.TaskIds.Remove(key.TaskId);
             return;
         }
 
-        _tasks[taskId] = next;
+        _tasks[key] = next;
+        queue.TaskIds.Add(key.TaskId);
         if (next.State == TaskState.InFlight)
         {
-            _inFlight++;
-            _leases.Enqueue((taskId, next.Version), next.LeaseExpiresAtUnixMs!.Value);
+            queue.InFlight++;
+            _leases.Enqueue((key.Queue, key.TaskId, next.Version), next.LeaseExpiresAtUnixMs!.Value);
         }
         else
         {
-            _carousel.Add(taskId, next.ScheduleAtUnixMs);
+            queue.Carousel.Add(key.TaskId, next.ScheduleAtUnixMs);
         }
     }
 
+    /// <summary>Removes the tasks of deleted queues, a batch at a time. Returns true while some remain.</summary>
+    private bool PurgeDeletedQueues()
+    {
+        var version = _catalog.Version;
+        if (version == _catalogVersion)
+        {
+            return false;
+        }
+
+        var budget = _options.Durability.MaxBatchSize;
+        foreach (var queue in _queues.Values)
+        {
+            if (_catalog.Contains(queue.Id))
+            {
+                continue;
+            }
+
+            foreach (var taskId in queue.TaskIds.Take(budget).ToList())
+            {
+                Commit(WalEntryType.Delete, _tasks[(queue.Id, taskId)], null);
+                budget--;
+            }
+
+            if (queue.TaskIds.Count > 0)
+            {
+                return true;
+            }
+
+            Retire(queue);
+        }
+
+        _catalogVersion = version;
+        return false;
+    }
+
+    /// <summary>
+    /// Deletes a task of an earlier queue of this name that is yet to be purged, so that the new one's version
+    /// starts above it.
+    /// </summary>
+    private void PurgeStaleTask(QueueId queue, string taskId)
+    {
+        foreach (var (id, stale) in _queues)
+        {
+            if (id.Name == queue.Name && id != queue && stale.TaskIds.Contains(taskId))
+            {
+                Commit(WalEntryType.Delete, _tasks[(id, taskId)], null);
+            }
+        }
+    }
+
+    private void Retire(QueueState queue)
+    {
+        _queues.TryRemove(queue.Id, out _);
+        ReturnReservation(queue);
+        queue.Cancellation?.Cancel();
+        queue.Outbound.Writer.TryComplete();
+        if (queue.Pump is { } pump)
+        {
+            _retired.RemoveAll(static task => task.IsCompleted);
+            _retired.Add(pump);
+        }
+    }
+
+    private void ReturnReservation(QueueState queue) =>
+        _ = queue.Reservation?.ContinueWith(
+            reservation =>
+            {
+                if (reservation.IsCompletedSuccessfully)
+                {
+                    Unreserve(queue.Id, reservation.Result);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
     private void Commit(WalEntryType type, TaskItem task, ReadOnlyMemory<byte>? payload)
     {
-        Apply(task.TaskId, type == WalEntryType.Delete ? null : task);
+        Apply((task.Queue, task.TaskId), type == WalEntryType.Delete ? null : task);
         if (_storage is null)
         {
             return;
@@ -402,7 +504,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         _opsSinceSnapshot++;
         WalCodec.Write(
             _walBuffer,
-            new WalEntry(++_sequence, _epoch, type, task.TaskId, task.Version, task.ScheduleAtUnixMs, task.LeaseExpiresAtUnixMs, payload));
+            new WalEntry(++_sequence, _epoch, type, task.Queue, task.TaskId, task.Version, task.ScheduleAtUnixMs, task.LeaseExpiresAtUnixMs, payload));
     }
 
     private async Task RunAsync()
@@ -425,8 +527,9 @@ public sealed class PartitionEngine : IAsyncDisposable
                 var moreDue = false;
                 if (!stopping)
                 {
+                    var purging = PurgeDeletedQueues();
                     ExpireLeases();
-                    moreDue = DispatchDue();
+                    moreDue = DispatchDue() || purging;
                 }
 
                 // Outside CommitWindow nothing is released before the WAL is durable.
@@ -436,8 +539,11 @@ public sealed class PartitionEngine : IAsyncDisposable
                 }
 
                 Release();
-                _scheduledGauge = _carousel.Count;
-                _inFlightGauge = _inFlight;
+                foreach (var (_, queue) in _queues)
+                {
+                    queue.ScheduledGauge = queue.Carousel.Count;
+                    queue.InFlightGauge = queue.InFlight;
+                }
 
                 if (CommitWindow && (stopping
                     || _bufferedEntries >= _options.Durability.MaxBatchSize
@@ -467,9 +573,16 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 using var delayCancellation = new CancellationTokenSource();
                 var delay = Task.Delay(TimeSpan.FromMilliseconds(NextWakeDelayMs()), _time, delayCancellation.Token);
-                var woken = _reservation is null
-                    ? Task.WhenAny(incoming, delay)
-                    : Task.WhenAny(incoming, delay, _reservation);
+                List<Task> wakers = [incoming, delay];
+                foreach (var (_, queue) in _queues)
+                {
+                    if (queue.Reservation is { } reservation)
+                    {
+                        wakers.Add(reservation);
+                    }
+                }
+
+                var woken = Task.WhenAny(wakers);
                 if (await woken == incoming)
                 {
                     incoming = null;
@@ -492,20 +605,17 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
         finally
         {
-            // Only a fault leaves dispatches or a reservation behind.
-            Unreserve(_pendingDispatches.Count);
-            _ = _reservation?.ContinueWith(
-                reservation =>
-                {
-                    if (reservation.IsCompletedSuccessfully)
-                    {
-                        Unreserve(reservation.Result);
-                    }
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            _outbound.Writer.TryComplete();
+            // Only a fault leaves dispatches or reservations behind.
+            foreach (var (queue, _) in _pendingDispatches)
+            {
+                Unreserve(queue.Id, 1);
+            }
+
+            foreach (var (_, queue) in _queues)
+            {
+                ReturnReservation(queue);
+                queue.Outbound.Writer.TryComplete();
+            }
         }
     }
 
@@ -516,7 +626,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         while (budget > 0 && _leases.TryPeek(out var lease, out var expiresAt) && expiresAt <= now)
         {
             _leases.Dequeue();
-            if (!_tasks.TryGetValue(lease.TaskId, out var task)
+            if (!_tasks.TryGetValue((lease.Queue, lease.TaskId), out var task)
                 || task.State != TaskState.InFlight
                 || task.Version != lease.Version
                 || task.LeaseExpiresAtUnixMs > now)
@@ -532,7 +642,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                 LeaseExpiresAtUnixMs = null
             };
             Commit(WalEntryType.RequeueExpired, next, null);
-            RotorMetrics.LeaseExpired.Add(1);
+            RotorMetrics.LeaseExpired.Add(1, RotorMetrics.QueueTag(lease.Queue.Name));
             budget--;
         }
     }
@@ -540,58 +650,77 @@ public sealed class PartitionEngine : IAsyncDisposable
     /// <summary>Returns true if due tasks remain that can be dispatched right away.</summary>
     private bool DispatchDue()
     {
-        var now = Now;
-        if (_reservation is null)
+        var more = false;
+        foreach (var (id, queue) in _queues)
         {
-            var wanted = Math.Min(_options.Durability.MaxBatchSize, _options.MaxInFlightPerPartition - _inFlight);
-            if (wanted <= 0 || !(_carousel.NextScheduleAt <= now))
+            if (_catalog.Contains(id))
+            {
+                more |= DispatchDue(queue);
+            }
+        }
+
+        return more;
+    }
+
+    private bool DispatchDue(QueueState queue)
+    {
+        var now = Now;
+        if (queue.Reservation is null)
+        {
+            var wanted = Math.Min(_options.Durability.MaxBatchSize, _options.MaxInFlightPerPartition - queue.InFlight);
+            if (wanted <= 0 || !(queue.Carousel.NextScheduleAt <= now))
             {
                 return false;
             }
 
-            _reservation = _dispatcher.ReserveAsync(wanted, _dispatchCancellation.Token).AsTask();
+            queue.Cancellation ??= CancellationTokenSource.CreateLinkedTokenSource(_dispatchCancellation.Token);
+            queue.Reservation = _dispatcher.ReserveAsync(queue.Id.Name, wanted, queue.Cancellation.Token).AsTask();
         }
 
-        if (!_reservation.IsCompleted)
+        if (!queue.Reservation.IsCompleted)
         {
             return false;
         }
 
-        var reserved = _reservation.GetAwaiter().GetResult();
-        _reservation = null;
+        var reserved = queue.Reservation.GetAwaiter().GetResult();
+        queue.Reservation = null;
         var unused = reserved;
-        while (unused > 0 && _inFlight < _options.MaxInFlightPerPartition && _carousel.TryTakeDue(now, out var taskId))
+        while (unused > 0 && queue.InFlight < _options.MaxInFlightPerPartition
+            && queue.Carousel.TryTakeDue(now, out var taskId))
         {
-            var task = _tasks[taskId] with
+            var task = _tasks[(queue.Id, taskId)] with
             {
                 State = TaskState.InFlight,
                 LeaseExpiresAtUnixMs = now + _options.DefaultLeaseDurationMs
             };
             Commit(WalEntryType.Dispatch, task, null);
-            RotorMetrics.Dispatched.Add(1);
-            RotorMetrics.DispatchLag.Record(now - task.ScheduleAtUnixMs);
-            _pendingDispatches.Add(new TaskDispatch(
-                taskId, task.Payload, task.ScheduleAtUnixMs, task.Version, task.LeaseExpiresAtUnixMs.Value));
+            RotorMetrics.Dispatched.Add(1, RotorMetrics.QueueTag(queue.Id.Name));
+            RotorMetrics.DispatchLag.Record(now - task.ScheduleAtUnixMs, RotorMetrics.QueueTag(queue.Id.Name));
+            _pendingDispatches.Add((queue, new TaskDispatch(
+                taskId, task.Payload, task.ScheduleAtUnixMs, task.Version, task.LeaseExpiresAtUnixMs.Value)));
             unused--;
         }
 
-        Unreserve(unused);
-        return _inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt <= now;
+        Unreserve(queue.Id, unused);
+        return queue.InFlight < _options.MaxInFlightPerPartition && queue.Carousel.NextScheduleAt <= now;
     }
 
-    private void Unreserve(int count)
+    private void Unreserve(QueueId queue, int count)
     {
         if (count > 0)
         {
-            _dispatcher.Unreserve(count);
+            _dispatcher.Unreserve(queue.Name, count);
         }
     }
 
     private void Release()
     {
-        foreach (var dispatch in _pendingDispatches)
+        foreach (var (queue, dispatch) in _pendingDispatches)
         {
-            _outbound.Writer.TryWrite(dispatch);
+            queue.Cancellation ??= CancellationTokenSource.CreateLinkedTokenSource(_dispatchCancellation.Token);
+            var token = queue.Cancellation.Token;
+            queue.Pump ??= Task.Run(() => PumpDispatchesAsync(queue, token), CancellationToken.None);
+            queue.Outbound.Writer.TryWrite(dispatch);
         }
 
         _pendingDispatches.Clear();
@@ -643,9 +772,13 @@ public sealed class PartitionEngine : IAsyncDisposable
         var now = Now;
         var wakeAt = now + MaxWaitMs;
         // While a reservation is pending, its completion wakes the loop instead.
-        if (_reservation is null && _inFlight < _options.MaxInFlightPerPartition && _carousel.NextScheduleAt is { } due)
+        foreach (var (_, queue) in _queues)
         {
-            wakeAt = Math.Min(wakeAt, due);
+            if (queue.Reservation is null && queue.InFlight < _options.MaxInFlightPerPartition
+                && queue.Carousel.NextScheduleAt is { } due)
+            {
+                wakeAt = Math.Min(wakeAt, due);
+            }
         }
 
         if (_leases.TryPeek(out _, out var expiresAt))
@@ -661,10 +794,9 @@ public sealed class PartitionEngine : IAsyncDisposable
         return Math.Max(1, wakeAt - now);
     }
 
-    private async Task PumpDispatchesAsync()
+    private async Task PumpDispatchesAsync(QueueState queue, CancellationToken token)
     {
-        var reader = _outbound.Reader;
-        var token = _dispatchCancellation.Token;
+        var reader = queue.Outbound.Reader;
         try
         {
             while (await reader.WaitToReadAsync(token))
@@ -679,7 +811,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                     }
                     else
                     {
-                        Unreserve(1);
+                        Unreserve(queue.Id, 1);
                     }
                 }
 
@@ -693,7 +825,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 try
                 {
-                    await _dispatcher.DispatchAsync(batch, token);
+                    await _dispatcher.DispatchAsync(queue.Id.Name, batch, token);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
                 {
@@ -716,8 +848,32 @@ public sealed class PartitionEngine : IAsyncDisposable
                 unsent++;
             }
 
-            Unreserve(unsent);
+            Unreserve(queue.Id, unsent);
         }
+    }
+
+    private sealed class QueueState(QueueId id, long slotGranularityMs)
+    {
+        public QueueId Id { get; } = id;
+
+        public CarouselIndex Carousel { get; } = new(slotGranularityMs);
+
+        public HashSet<string> TaskIds { get; } = new(StringComparer.Ordinal);
+
+        public int InFlight { get; set; }
+
+        public Task<int>? Reservation { get; set; }
+
+        public CancellationTokenSource? Cancellation { get; set; }
+
+        public Channel<TaskDispatch> Outbound { get; } = Channel.CreateUnbounded<TaskDispatch>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+
+        public Task? Pump { get; set; }
+
+        public volatile int ScheduledGauge;
+
+        public volatile int InFlightGauge;
     }
 
     private abstract class Command

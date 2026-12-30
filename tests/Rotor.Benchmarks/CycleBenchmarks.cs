@@ -33,9 +33,10 @@ public class CycleBenchmarks : ITaskDispatcher
             Durability = new DurabilityOptions { Mode = Mode }
         };
         _node = await RotorNode.StartAsync(options, new FileSystemStorage(_directory), new SingleNodeCoordinator(), this);
+        await _node.CreateQueueAsync("q");
         var payload = new byte[256];
         await Task.WhenAll(Enumerable.Range(0, Tasks)
-            .Select(i => _node.EnqueueAsync($"task-{i}", payload, DateTimeOffset.UtcNow)));
+            .Select(i => _node.EnqueueAsync("q", $"task-{i}", payload, DateTimeOffset.UtcNow)));
         await _allReceived.Task;
     }
 
@@ -58,11 +59,11 @@ public class CycleBenchmarks : ITaskDispatcher
         }
 
         var past = DateTimeOffset.UtcNow.AddSeconds(-1);
-        await Task.WhenAll(batch.Select(d => _node.RescheduleAsync(d.TaskId, d.Version, past)));
+        await Task.WhenAll(batch.Select(d => _node.RescheduleAsync("q", d.TaskId, d.Version, past)));
         await _allReceived.Task;
     }
 
-    public ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public ValueTask DispatchAsync(string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         lock (_received)
         {

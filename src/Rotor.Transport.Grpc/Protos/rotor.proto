@@ -7,7 +7,14 @@ option java_multiple_files = true;
 option java_package = "io.rotor.v1";
 
 service Rotor {
-  // Creates tasks. A task whose ID already exists is left untouched.
+  // Tasks live in queues, which must be created first. Operations on a queue that does not exist fail with NOT_FOUND.
+  // A queue name has 1 to 100 ASCII letters, digits, '.', '_' or '-'.
+  rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse);
+  // Deletes the queue and its tasks, and ends the streams consuming it with NOT_FOUND.
+  rpc DeleteQueue(DeleteQueueRequest) returns (DeleteQueueResponse);
+  rpc ListQueues(ListQueuesRequest) returns (ListQueuesResponse);
+
+  // Creates tasks. Task IDs are unique within a queue. A task whose ID already exists is left untouched.
   rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
 
   rpc Delete(DeleteRequest) returns (DeleteResponse);
@@ -18,6 +25,30 @@ service Rotor {
   rpc Consume(stream ConsumeRequest) returns (stream ConsumeResponse);
 }
 
+message CreateQueueRequest {
+  string queue = 1;
+}
+
+message CreateQueueResponse {
+  // False if the queue already existed.
+  bool created = 1;
+}
+
+message DeleteQueueRequest {
+  string queue = 1;
+}
+
+message DeleteQueueResponse {
+  // False if the queue did not exist.
+  bool deleted = 1;
+}
+
+message ListQueuesRequest {}
+
+message ListQueuesResponse {
+  repeated string queues = 1;
+}
+
 message NewTask {
   string task_id = 1;
   bytes payload = 2;
@@ -26,6 +57,8 @@ message NewTask {
 
 message EnqueueRequest {
   repeated NewTask tasks = 1;
+  // Of all the tasks.
+  string queue = 2;
 }
 
 message EnqueueResponse {
@@ -36,6 +69,7 @@ message EnqueueResponse {
 message DeleteRequest {
   string task_id = 1;
   int64 version = 2;
+  string queue = 3;
 }
 
 message DeleteResponse {
@@ -56,6 +90,8 @@ message Subscribe {
   string consumer = 1;
   // Unacknowledged tasks the server may have outstanding on this stream.
   int32 max_in_flight = 2;
+  // The one queue this stream receives tasks from.
+  string queue = 3;
 }
 
 message AckBatch {

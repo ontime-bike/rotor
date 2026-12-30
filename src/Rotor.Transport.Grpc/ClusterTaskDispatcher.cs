@@ -25,14 +25,14 @@ public sealed class ClusterTaskDispatcher(
     private readonly Lock _gate = new();
     private readonly Dictionary<string, PeerLink> _links = [];
 
-    // Reserved slots per node; a null link is this node.
-    private readonly List<(PeerLink? Link, int Count)> _reserved = [];
+    // Reserved slots per queue and node; a null link is this node.
+    private readonly Dictionary<string, List<(PeerLink? Link, int Count)>> _reserved = new(StringComparer.Ordinal);
     private bool _disposed;
 
-    public async ValueTask<int> ReserveAsync(int max, CancellationToken cancellationToken)
+    public async ValueTask<int> ReserveAsync(string queue, int max, CancellationToken cancellationToken)
     {
         using var done = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var here = local.ReserveAsync(max, done.Token).AsTask();
+        var here = local.ReserveAsync(queue, max, done.Token).AsTask();
         var asked = new Dictionary<string, (PeerLink Link, Task<int> Granted)>();
         var askAgain = Task.CompletedTask;
         Task<int>? used = null;
@@ -49,7 +49,12 @@ public sealed class ClusterTaskDispatcher(
                     var count = await used;
                     lock (_gate)
                     {
-                        _reserved.Add((link, count));
+                        if (!_reserved.TryGetValue(queue, out var slots))
+                        {
+                            _reserved[queue] = slots = [];
+                        }
+
+                        slots.Add((link, count));
                     }
 
                     return count;
@@ -57,7 +62,7 @@ public sealed class ClusterTaskDispatcher(
 
                 if (askAgain.IsCompleted)
                 {
-                    Ask(asked, max, done.Token);
+                    Ask(asked, queue, max, done.Token);
                     askAgain = Task.Delay(AskInterval, time, done.Token);
                 }
 
@@ -73,26 +78,27 @@ public sealed class ClusterTaskDispatcher(
             // Others may have been granted as well.
             if (here != used)
             {
-                GiveBackWhenGranted(null, here);
+                GiveBackWhenGranted(queue, null, here);
             }
 
             foreach (var other in asked.Values.Where(a => a.Granted != used))
             {
-                GiveBackWhenGranted(other.Link, other.Granted);
+                GiveBackWhenGranted(queue, other.Link, other.Granted);
             }
         }
     }
 
-    public void Unreserve(int count)
+    public void Unreserve(string queue, int count)
     {
-        while (count > 0 && TryTake(count, out var link, out var taken))
+        while (count > 0 && TryTake(queue, count, out var link, out var taken))
         {
-            GiveBack(link, taken);
+            GiveBack(queue, link, taken);
             count -= taken;
         }
     }
 
-    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public async ValueTask DispatchAsync(
+        string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         var index = 0;
         try
@@ -100,9 +106,9 @@ public sealed class ClusterTaskDispatcher(
             while (index < batch.Count)
             {
                 // The slots are gone if the link to their node broke.
-                if (!TryTake(batch.Count - index, out var link, out var count))
+                if (!TryTake(queue, batch.Count - index, out var link, out var count))
                 {
-                    await ReserveAsync(batch.Count - index, cancellationToken);
+                    await ReserveAsync(queue, batch.Count - index, cancellationToken);
                     continue;
                 }
 
@@ -110,19 +116,19 @@ public sealed class ClusterTaskDispatcher(
                 index += count;
                 if (link is not null)
                 {
-                    Deliver(link, part);
+                    Deliver(queue, link, part);
                     continue;
                 }
 
                 // A consumer may have left since the reservation. Another node may have room for what remains.
-                var unsent = part.Length - local.DispatchAvailable(part);
-                local.Unreserve(unsent);
+                var unsent = part.Length - local.DispatchAvailable(queue, part);
+                local.Unreserve(queue, unsent);
                 index -= unsent;
             }
         }
         finally
         {
-            Unreserve(batch.Count - index);
+            Unreserve(queue, batch.Count - index);
         }
     }
 
@@ -142,9 +148,9 @@ public sealed class ClusterTaskDispatcher(
         }
     }
 
-    private static void Deliver(PeerLink link, TaskDispatch[] tasks)
+    private static void Deliver(string queue, PeerLink link, TaskDispatch[] tasks)
     {
-        var batch = new DeliveryBatch();
+        var batch = new DeliveryBatch { Queue = queue };
         var bytes = 0;
         foreach (var task in tasks)
         {
@@ -161,7 +167,7 @@ public sealed class ClusterTaskDispatcher(
             if (bytes > 0 && bytes + size > MaxBatchBytes)
             {
                 link.Send(new RelayRequest { Deliver = batch });
-                batch = new DeliveryBatch();
+                batch = new DeliveryBatch { Queue = queue };
                 bytes = 0;
             }
 
@@ -174,7 +180,10 @@ public sealed class ClusterTaskDispatcher(
 
     /// <summary>Adds a request to every peer that has none open or granted.</summary>
     private void Ask(
-        Dictionary<string, (PeerLink Link, Task<int> Granted)> asked, int max, CancellationToken cancellationToken)
+        Dictionary<string, (PeerLink Link, Task<int> Granted)> asked,
+        string queue,
+        int max,
+        CancellationToken cancellationToken)
     {
         var peers = locator.Peers;
         List<PeerLink> gone = [];
@@ -190,7 +199,11 @@ public sealed class ClusterTaskDispatcher(
                 if (link.IsBroken || !peers.Contains(address))
                 {
                     _links.Remove(address);
-                    _reserved.RemoveAll(r => r.Link == link);
+                    foreach (var slots in _reserved.Values)
+                    {
+                        slots.RemoveAll(r => r.Link == link);
+                    }
+
                     gone.Add(link);
                 }
             }
@@ -213,58 +226,60 @@ public sealed class ClusterTaskDispatcher(
                     _links[address] = link = new PeerLink(address, _connector, logger);
                 }
 
-                asked[address] = (link, link.ReserveAsync(max, cancellationToken));
+                asked[address] = (link, link.ReserveAsync(queue, max, cancellationToken));
             }
         }
 
         gone.ForEach(link => link.Dispose());
     }
 
-    private bool TryTake(int max, out PeerLink? link, out int count)
+    private bool TryTake(string queue, int max, out PeerLink? link, out int count)
     {
         lock (_gate)
         {
-            _reserved.RemoveAll(r => r.Link is { IsBroken: true });
-            if (_reserved.Count == 0)
+            _reserved.TryGetValue(queue, out var slots);
+            slots?.RemoveAll(r => r.Link is { IsBroken: true });
+            if (slots is null || slots.Count == 0)
             {
+                _reserved.Remove(queue);
                 (link, count) = (null, 0);
                 return false;
             }
 
-            (link, var reserved) = _reserved[^1];
+            (link, var reserved) = slots[^1];
             count = Math.Min(max, reserved);
             if (count == reserved)
             {
-                _reserved.RemoveAt(_reserved.Count - 1);
+                slots.RemoveAt(slots.Count - 1);
             }
             else
             {
-                _reserved[^1] = (link, reserved - count);
+                slots[^1] = (link, reserved - count);
             }
 
             return true;
         }
     }
 
-    private void GiveBack(PeerLink? link, int count)
+    private void GiveBack(string queue, PeerLink? link, int count)
     {
         if (link is null)
         {
-            local.Unreserve(count);
+            local.Unreserve(queue, count);
         }
         else
         {
-            link.Send(new RelayRequest { GiveBack = count });
+            link.Send(new RelayRequest { GiveBack = new GiveBack { Queue = queue, Count = count } });
         }
     }
 
-    private void GiveBackWhenGranted(PeerLink? link, Task<int> granted) =>
+    private void GiveBackWhenGranted(string queue, PeerLink? link, Task<int> granted) =>
         _ = granted.ContinueWith(
             task =>
             {
                 if (task.IsCompletedSuccessfully)
                 {
-                    GiveBack(link, task.Result);
+                    GiveBack(queue, link, task.Result);
                 }
                 else
                 {

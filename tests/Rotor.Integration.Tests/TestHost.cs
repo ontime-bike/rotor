@@ -57,12 +57,15 @@ internal sealed class TestHost : IAsyncDisposable
             .. settings
         ], configure);
         await app.StartAsync();
-        return new TestHost(app, grpcPort, httpPort) { Address = $"http://127.0.0.1:{grpcPort}" };
+        var host = new TestHost(app, grpcPort, httpPort) { Address = $"http://127.0.0.1:{grpcPort}" };
+        await host.Node.CreateQueueAsync(QueueDefaults.Queue);
+        return host;
     }
 
     public async Task EnqueueAsync(string taskId, string payload, DateTimeOffset? scheduleAt = null) =>
         await Client.EnqueueAsync(new EnqueueRequest
         {
+            Queue = QueueDefaults.Queue,
             Tasks =
             {
                 new NewTask
@@ -117,7 +120,7 @@ internal sealed class TestConsumer : IDisposable
         var consumer = new TestConsumer(host.Client.Consume());
         await consumer._call.RequestStream.WriteAsync(new ConsumeRequest
         {
-            Subscribe = new Subscribe { Consumer = "test", MaxInFlight = maxInFlight }
+            Subscribe = new Subscribe { Queue = QueueDefaults.Queue, Consumer = "test", MaxInFlight = maxInFlight }
         });
         return consumer;
     }

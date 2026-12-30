@@ -72,7 +72,7 @@ public sealed class CapacityGatingTests
 
         public int Unreserved => _unreserved;
 
-        public async ValueTask<int> ReserveAsync(int max, CancellationToken cancellationToken)
+        public async ValueTask<int> ReserveAsync(string queue, int max, CancellationToken cancellationToken)
         {
             var request = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             Interlocked.Increment(ref _requested);
@@ -80,7 +80,7 @@ public sealed class CapacityGatingTests
             return await request.Task.WaitAsync(cancellationToken);
         }
 
-        public void Unreserve(int count) => Interlocked.Add(ref _unreserved, count);
+        public void Unreserve(string queue, int count) => Interlocked.Add(ref _unreserved, count);
 
         public void Grant(int count)
         {
@@ -89,7 +89,8 @@ public sealed class CapacityGatingTests
             request!.SetResult(count);
         }
 
-        public ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken) =>
-            Inner.DispatchAsync(batch, cancellationToken);
+        public ValueTask DispatchAsync(
+            string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken) =>
+            Inner.DispatchAsync(queue, batch, cancellationToken);
     }
 }

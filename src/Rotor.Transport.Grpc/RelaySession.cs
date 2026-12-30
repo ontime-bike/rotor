@@ -13,8 +13,8 @@ internal sealed class RelaySession(GrpcTaskDispatcher dispatcher, CancellationTo
     private readonly Channel<CapacityGrant> _grants = Channel.CreateUnbounded<CapacityGrant>();
     private readonly List<Task> _work = [];
 
-    // Granted slots that have neither carried a task nor been given back.
-    private int _held;
+    // Granted slots that have neither carried a task nor been given back, per queue.
+    private readonly Dictionary<string, int> _held = new(StringComparer.Ordinal);
 
     public async Task RunAsync(
         IAsyncStreamReader<RelayRequest> requests, IServerStreamWriter<CapacityGrant> responses)
@@ -36,7 +36,10 @@ internal sealed class RelaySession(GrpcTaskDispatcher dispatcher, CancellationTo
             await closing.CancelAsync();
             await Task.WhenAll(_work);
             await writing;
-            dispatcher.Unreserve(_held);
+            foreach (var (queue, held) in _held)
+            {
+                dispatcher.Unreserve(queue, held);
+            }
         }
     }
 
@@ -62,25 +65,26 @@ internal sealed class RelaySession(GrpcTaskDispatcher dispatcher, CancellationTo
 
                 break;
             case RelayRequest.MessageOneofCase.GiveBack:
-                dispatcher.Unreserve(Take(request.GiveBack));
+                dispatcher.Unreserve(request.GiveBack.Queue, Take(request.GiveBack.Queue, request.GiveBack.Count));
                 break;
             case RelayRequest.MessageOneofCase.Deliver:
                 var batch = request.Deliver.Tasks
                     .Select(t => new TaskDispatch(
                         t.TaskId, t.Payload.Memory, t.ScheduleAtUnixMs, t.Version, t.LeaseExpiresAtUnixMs))
                     .ToArray();
-                Take(batch.Length);
-                _work.Add(DispatchAsync(batch));
+                Take(request.Deliver.Queue, batch.Length);
+                _work.Add(DispatchAsync(request.Deliver.Queue, batch));
                 break;
         }
     }
 
-    private int Take(int count)
+    private int Take(string queue, int count)
     {
         lock (_gate)
         {
-            var taken = Math.Clamp(count, 0, _held);
-            _held -= taken;
+            var held = _held.GetValueOrDefault(queue);
+            var taken = Math.Clamp(count, 0, held);
+            _held[queue] = held - taken;
             return taken;
         }
     }
@@ -89,13 +93,13 @@ internal sealed class RelaySession(GrpcTaskDispatcher dispatcher, CancellationTo
     {
         try
         {
-            var count = await dispatcher.ReserveAsync(want.Max, cancellation.Token);
+            var count = await dispatcher.ReserveAsync(want.Queue, want.Max, cancellation.Token);
             lock (_gate)
             {
-                _held += count;
+                _held[want.Queue] = _held.GetValueOrDefault(want.Queue) + count;
             }
 
-            _grants.Writer.TryWrite(new CapacityGrant { Id = want.Id, Count = count });
+            _grants.Writer.TryWrite(new CapacityGrant { Id = want.Id, Count = count, Queue = want.Queue });
         }
         catch (OperationCanceledException)
         {
@@ -110,11 +114,11 @@ internal sealed class RelaySession(GrpcTaskDispatcher dispatcher, CancellationTo
         }
     }
 
-    private async Task DispatchAsync(TaskDispatch[] batch)
+    private async Task DispatchAsync(string queue, TaskDispatch[] batch)
     {
         try
         {
-            await dispatcher.DispatchAsync(batch, closing.Token);
+            await dispatcher.DispatchAsync(queue, batch, closing.Token);
         }
         catch (OperationCanceledException)
         {

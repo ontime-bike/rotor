@@ -15,15 +15,22 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
     private readonly Func<PartitionAssignment, CancellationToken, Task<PartitionEngine>> _start;
     private readonly CancellationTokenSource _stopping = new();
     private Task _coordination = Task.CompletedTask;
+    private Task _refreshing = Task.CompletedTask;
     private int _disposed;
 
-    private RotorNode(int partitionCount, Func<PartitionAssignment, CancellationToken, Task<PartitionEngine>> start)
+    private RotorNode(
+        int partitionCount,
+        QueueCatalog queues,
+        Func<PartitionAssignment, CancellationToken, Task<PartitionEngine>> start)
     {
+        Queues = queues;
         PartitionCount = partitionCount;
         _start = start;
     }
 
     public int PartitionCount { get; }
+
+    public QueueCatalog Queues { get; }
 
     public static async Task<RotorNode> StartAsync(
         RotorOptions options,
@@ -40,15 +47,20 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
             await storage.InitializeAsync(options.PartitionCount, cancellationToken);
         }
 
+        var time = timeProvider ?? TimeProvider.System;
+        var queues = new QueueCatalog(storage, time);
+        await queues.RefreshAsync(cancellationToken);
         var node = new RotorNode(
             options.PartitionCount,
+            queues,
             (assignment, token) => PartitionEngine.StartAsync(
                 assignment.PartitionId,
                 assignment.Epoch,
                 options,
                 storage,
                 dispatcher,
-                timeProvider ?? TimeProvider.System,
+                queues,
+                time,
                 logger ?? NullLogger.Instance,
                 token));
         try
@@ -60,6 +72,8 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
 
             node._coordination = Task.Run(
                 () => coordinator.RunAsync(node, options.PartitionCount, node._stopping.Token), CancellationToken.None);
+            node._refreshing = node.RefreshQueuesAsync(
+                TimeSpan.FromMilliseconds(options.QueueRefreshIntervalMs), time, logger ?? NullLogger.Instance);
         }
         catch
         {
@@ -102,41 +116,62 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         }
     }
 
-    public int PartitionFor(string taskId)
+    /// <summary>Returns false if the queue already exists.</summary>
+    public Task<bool> CreateQueueAsync(string queue, CancellationToken cancellationToken = default) =>
+        Queues.CreateAsync(queue, cancellationToken);
+
+    /// <summary>Deletes the queue and its tasks. Returns false if it does not exist.</summary>
+    public Task<bool> DeleteQueueAsync(string queue, CancellationToken cancellationToken = default) =>
+        Queues.DeleteAsync(queue, cancellationToken);
+
+    public async Task<IReadOnlyList<string>> ListQueuesAsync(CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(taskId);
-        return PartitionRouter.PartitionFor(taskId, PartitionCount);
+        await Queues.RefreshAsync(cancellationToken);
+        return Queues.Names;
     }
 
-    public bool Owns(string taskId) => OwnsPartition(PartitionFor(taskId));
+    public int PartitionFor(string queue, string taskId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(queue);
+        ArgumentException.ThrowIfNullOrEmpty(taskId);
+        return PartitionRouter.PartitionFor(queue, taskId, PartitionCount);
+    }
+
+    public bool Owns(string queue, string taskId) => OwnsPartition(PartitionFor(queue, taskId));
 
     public bool OwnsPartition(int partitionId) => _partitions.ContainsKey(partitionId);
 
     public Task<bool> EnqueueAsync(
+        string queue,
         string taskId,
         ReadOnlyMemory<byte> payload,
         DateTimeOffset scheduleAt,
         CancellationToken cancellationToken = default) =>
-        RouteAsync(taskId, p => p.EnqueueAsync(taskId, payload, scheduleAt.ToUnixTimeMilliseconds(), cancellationToken));
+        RouteAsync(queue, taskId, cancellationToken, (p, id) =>
+            p.EnqueueAsync(id, taskId, payload, scheduleAt.ToUnixTimeMilliseconds(), cancellationToken));
 
     public Task<RescheduleResult> RescheduleAsync(
+        string queue,
         string taskId,
         long expectedVersion,
         DateTimeOffset newScheduleAt,
         ReadOnlyMemory<byte>? newPayload = null,
         CancellationToken cancellationToken = default) =>
-        RouteAsync(taskId, p => p.RescheduleAsync(
-            taskId, expectedVersion, newScheduleAt.ToUnixTimeMilliseconds(), newPayload, cancellationToken));
+        RouteAsync(queue, taskId, cancellationToken, (p, id) => p.RescheduleAsync(
+            id, taskId, expectedVersion, newScheduleAt.ToUnixTimeMilliseconds(), newPayload, cancellationToken));
 
     public Task<LeaseRenewal> RenewLeaseAsync(
-        string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
-        RouteAsync(taskId, p => p.RenewLeaseAsync(taskId, expectedVersion, cancellationToken));
+        string queue, string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
+        RouteAsync(queue, taskId, cancellationToken, (p, id) =>
+            p.RenewLeaseAsync(id, taskId, expectedVersion, cancellationToken));
 
-    public Task<bool> DeleteAsync(string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
-        RouteAsync(taskId, p => p.DeleteAsync(taskId, expectedVersion, cancellationToken));
+    public Task<bool> DeleteAsync(
+        string queue, string taskId, long expectedVersion, CancellationToken cancellationToken = default) =>
+        RouteAsync(queue, taskId, cancellationToken, (p, id) =>
+            p.DeleteAsync(id, taskId, expectedVersion, cancellationToken));
 
-    public Task<TaskItem?> GetAsync(string taskId, CancellationToken cancellationToken = default) =>
-        RouteAsync(taskId, p => p.GetAsync(taskId, cancellationToken));
+    public Task<TaskItem?> GetAsync(string queue, string taskId, CancellationToken cancellationToken = default) =>
+        RouteAsync(queue, taskId, cancellationToken, (p, id) => p.GetAsync(id, taskId, cancellationToken));
 
     public async Task<PartitionStats> GetStatsAsync(CancellationToken cancellationToken = default)
     {
@@ -154,6 +189,7 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         await _stopping.CancelAsync();
         try
         {
+            await _refreshing;
             await _coordination;
         }
         catch (OperationCanceledException)
@@ -166,17 +202,41 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         }
     }
 
-    private async Task<T> RouteAsync<T>(string taskId, Func<PartitionEngine, Task<T>> operation)
+    private async Task RefreshQueuesAsync(TimeSpan interval, TimeProvider time, ILogger logger)
     {
-        var partitionId = PartitionFor(taskId);
+        while (!_stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(interval, time, _stopping.Token);
+                await Queues.RefreshAsync(_stopping.Token);
+            }
+            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "The queues could not be listed");
+            }
+        }
+    }
+
+    private async Task<T> RouteAsync<T>(
+        string queue,
+        string taskId,
+        CancellationToken cancellationToken,
+        Func<PartitionEngine, QueueId, Task<T>> operation)
+    {
+        var partitionId = PartitionFor(queue, taskId);
         if (!_partitions.TryGetValue(partitionId, out var partition))
         {
             throw new PartitionNotOwnedException(partitionId);
         }
 
+        var id = await Queues.ResolveAsync(queue, cancellationToken);
         try
         {
-            return await operation(partition);
+            return await operation(partition, id);
         }
         catch (ObjectDisposedException)
         {

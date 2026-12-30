@@ -11,7 +11,8 @@ internal sealed class RecordingDispatcher : ITaskDispatcher
 {
     private readonly Channel<TaskDispatch> _received = Channel.CreateUnbounded<TaskDispatch>();
 
-    public ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public ValueTask DispatchAsync(
+        string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         foreach (var dispatch in batch)
         {
@@ -35,11 +36,12 @@ internal sealed class BlockingDispatcher : ITaskDispatcher
 
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public async ValueTask DispatchAsync(
+        string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         Entered.TrySetResult();
         await Release.Task.WaitAsync(cancellationToken);
-        await Inner.DispatchAsync(batch, cancellationToken);
+        await Inner.DispatchAsync(queue, batch, cancellationToken);
     }
 }
 
@@ -57,7 +59,8 @@ internal sealed class FailsOnCancelDispatcher : ITaskDispatcher
 {
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public async ValueTask DispatchAsync(IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
+    public async ValueTask DispatchAsync(
+        string queue, IReadOnlyList<TaskDispatch> batch, CancellationToken cancellationToken)
     {
         Entered.TrySetResult();
         try
@@ -91,6 +94,29 @@ internal sealed class FaultyStorage(IRotorStorage inner) : IRotorStorage
 
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
         inner.InitializeAsync(partitionCount, cancellationToken);
+
+    private int _listings;
+
+    public int Listings => _listings;
+
+    public TaskCompletionSource? ListGate { get; set; }
+
+    public async ValueTask<IReadOnlyList<QueueId>> ListQueuesAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _listings);
+        if (ListGate is { } gate)
+        {
+            await gate.Task;
+        }
+
+        return await inner.ListQueuesAsync(cancellationToken);
+    }
+
+    public ValueTask<bool> CreateQueueAsync(QueueId queue, CancellationToken cancellationToken) =>
+        inner.CreateQueueAsync(queue, cancellationToken);
+
+    public ValueTask<bool> DeleteQueueAsync(string name, CancellationToken cancellationToken) =>
+        inner.DeleteQueueAsync(name, cancellationToken);
 
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(int partitionId, long epoch, CancellationToken cancellationToken) =>
         new Partition(this, await inner.OpenPartitionAsync(partitionId, epoch, cancellationToken));
@@ -158,9 +184,14 @@ internal static class TestNode
         string directory, RecordingDispatcher dispatcher, TimeProvider clock, RotorOptions options) =>
         StartAsync(new FileSystemStorage(directory), dispatcher, clock, options);
 
-    public static Task<RotorNode> StartAsync(
-        IRotorStorage storage, ITaskDispatcher dispatcher, TimeProvider clock, RotorOptions options) =>
-        RotorNode.StartAsync(options, storage, new SingleNodeCoordinator(), dispatcher, clock);
+    /// <summary>Starts a node that has the queue the tests use.</summary>
+    public static async Task<RotorNode> StartAsync(
+        IRotorStorage storage, ITaskDispatcher dispatcher, TimeProvider clock, RotorOptions options)
+    {
+        var node = await RotorNode.StartAsync(options, storage, new SingleNodeCoordinator(), dispatcher, clock);
+        await node.CreateQueueAsync(QueueDefaults.Queue);
+        return node;
+    }
 
     /// <summary>Advances the clock and makes every partition loop run at the new time.</summary>
     public static async Task AdvanceAsync(this RotorNode node, FakeTimeProvider clock, TimeSpan by)

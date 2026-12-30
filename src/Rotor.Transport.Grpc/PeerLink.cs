@@ -40,7 +40,7 @@ internal sealed class PeerLink : IDisposable
     }
 
     /// <summary>Completes once the node has reserved between 1 and <paramref name="max"/> slots.</summary>
-    public async Task<int> ReserveAsync(int max, CancellationToken cancellationToken)
+    public async Task<int> ReserveAsync(string queue, int max, CancellationToken cancellationToken)
     {
         var granted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         long id;
@@ -53,7 +53,7 @@ internal sealed class PeerLink : IDisposable
 
             id = ++_lastId;
             _pending[id] = granted;
-            Send(new RelayRequest { Want = new CapacityRequest { Id = id, Max = max } });
+            Send(new RelayRequest { Want = new CapacityRequest { Id = id, Max = max, Queue = queue } });
         }
 
         using var registration = cancellationToken.Register(() =>
@@ -125,7 +125,10 @@ internal sealed class PeerLink : IDisposable
             {
                 if (!_pending.Remove(grant.Id, out var granted) || !granted.TrySetResult(grant.Count))
                 {
-                    Send(new RelayRequest { GiveBack = grant.Count });
+                    Send(new RelayRequest
+                    {
+                        GiveBack = new GiveBack { Queue = grant.Queue, Count = grant.Count }
+                    });
                 }
             }
         }

@@ -14,6 +14,7 @@ public sealed record WalEntry(
     long Sequence,
     long Epoch,
     WalEntryType Type,
+    QueueId Queue,
     string TaskId,
     long Version,
     long ScheduleAtUnixMs,

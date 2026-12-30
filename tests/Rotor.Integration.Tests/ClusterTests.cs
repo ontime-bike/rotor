@@ -40,6 +40,7 @@ public sealed class ClusterTests
         // Sent to the node that does not own them.
         var created = await a.Client.EnqueueAsync(new EnqueueRequest
         {
+            Queue = QueueDefaults.Queue,
             Tasks = { ids.Select(id => new NewTask { TaskId = id, ScheduleAtUnixMs = 1 }) }
         });
         Assert.Equal([true, true], created.Created);
@@ -57,7 +58,7 @@ public sealed class ClusterTests
             await other.AckAsync(TestConsumer.Reschedule(first, DateTimeOffset.UtcNow.AddHours(1))));
         Assert.Equal(AckStatus.VersionMismatch, await other.AckAsync(TestConsumer.Complete(first)));
         Assert.True((await a.Client.DeleteAsync(
-            new DeleteRequest { TaskId = second.TaskId, Version = second.Version })).Deleted);
+            new DeleteRequest { Queue = QueueDefaults.Queue, TaskId = second.TaskId, Version = second.Version })).Deleted);
         Assert.Equal(new PartitionStats(1, 0), await b.Node.GetStatsAsync());
     }
 
@@ -184,6 +185,7 @@ public sealed class ClusterTests
 
         var response = (forwarded ? a : b).Client.EnqueueAsync(new EnqueueRequest
         {
+            Queue = QueueDefaults.Queue,
             Tasks =
             {
                 ids.Select(id => new NewTask

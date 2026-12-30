@@ -14,7 +14,7 @@ public sealed class RenewalTrackingTests : IDisposable
     public RenewalTrackingTests()
     {
         _dispatcher = new GrpcTaskDispatcher(_time);
-        _session = _dispatcher.Register("test", maxInFlight: 1);
+        _session = _dispatcher.Register(QueueDefaults.Queue, "test", maxInFlight: 1);
     }
 
     private long Now => _time.GetUtcNow().ToUnixTimeMilliseconds();
@@ -75,7 +75,7 @@ public sealed class RenewalTrackingTests : IDisposable
     private async Task DeliverAsync(string taskId, long leaseMs = 30_000)
     {
         await _dispatcher.DispatchAsync(
-            [new TaskDispatch(taskId, new byte[1], 0, 1, Now + leaseMs)], CancellationToken.None);
+            QueueDefaults.Queue, [new TaskDispatch(taskId, new byte[1], 0, 1, Now + leaseMs)], CancellationToken.None);
         Assert.True(_session.Responses.Reader.TryRead(out var item));
         Assert.True(_dispatcher.TryStartSending(_session, item.Task!));
     }

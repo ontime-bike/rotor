@@ -6,7 +6,8 @@ Rotor is a high-performance, persistent, partitioned task scheduling and dispatc
 
 ## 1. Goals & Requirements
 
-- **Task model**: Each task has a `TaskId`, opaque `Payload`, and `ScheduleAt` timestamp.
+- **Queues**: Tasks belong to explicitly created queues, and a consumer receives the tasks of one of them.
+- **Task model**: Each task has a queue, a `TaskId` unique within it, opaque `Payload`, and `ScheduleAt` timestamp.
 - **Lifecycle**: Rotor dispatches eligible tasks (`ScheduleAt <= now`, oldest first) to consumers. Consumers process the task and reschedule it—normally in the future, occasionally in the past.
 - **Atomicity**: Every state transition (`Scheduled -> InFlight -> Scheduled`) is atomic and version-checked so duplicate ACKs or concurrent reschedules cannot corrupt state.
 - **Durability**: Configurable per environment—supports both **commit-window (group commit)** for high throughput and **immediate flush** for zero-RPO durability.
@@ -21,7 +22,7 @@ Rotor is a high-performance, persistent, partitioned task scheduling and dispatc
 
 ```mermaid
 flowchart LR
-    P[Producers] -->|Enqueue| R[Router: hash(taskId) % N]
+    P[Producers] -->|Enqueue| R[Router: hash(queue, taskId) % N]
     C[Consumers] -->|Reschedule (taskId, version, nextAt)| R
     R --> PE[PartitionEngine (Single-Writer Channel)]
     PE --> CI[CarouselIndex (Slots + Occupied Min-Heap)]
@@ -35,10 +36,11 @@ flowchart LR
 
 ## 3. Core Data Model & State Machine
 
-Each task lives in exactly one partition (`partitionId = hash(taskId) % PartitionCount`):
+Each task lives in exactly one partition (`partitionId = hash(queue, taskId) % PartitionCount`):
 
 ```csharp
 public sealed record TaskItem(
+    QueueId Queue,
     string TaskId,
     ReadOnlyMemory<byte> Payload,
     long ScheduleAtUnixMs,
@@ -52,6 +54,15 @@ public enum TaskState : byte
     InFlight = 1
 }
 ```
+
+### Queues
+
+A queue is created with `CreateQueue` before tasks can be added to it or consumed from it, removed with `DeleteQueue`, and listed with `ListQueues`. There is no default queue. `Enqueue`, `Delete` and `Consume` on an unknown queue fail with `NotFound`. Names have 1 to 100 ASCII letters, digits, `.`, `_` or `-`, and are case sensitive.
+
+- **Scope**: a task is identified by `(Queue, TaskId)`, so the same ID in two queues is two tasks.
+- **Definitions** are kept in `IRotorStorage`, outside the partitions, so any node can change them. Each node caches them, rereads them every `QueueRefreshIntervalMs` (1 s), and looks in storage at once for a queue it does not know.
+- **Identity**: a queue is stored with a generation, which tasks carry too, so a queue recreated under the same name does not take over the old one's tasks.
+- **Deletion** ends the queue's consumer streams with `NotFound`, and each partition deletes its tasks. Other nodes notice within the refresh interval: until then they can still accept and dispatch tasks of the queue, and tasks added through such a node to a queue already recreated under the name are deleted as the old queue's.
 
 ### State Transitions
 
@@ -74,6 +85,7 @@ Each partition maintains a `CarouselIndex` in memory:
 - **Occupied-slot index**: `PriorityQueue<long, long>` (min-heap of non-empty `slotId`s) paired with a `HashSet<long>` to prevent duplicate heap entries.
 
 ### Dispatch Loop
+Each partition keeps one carousel per queue, and a queue only takes from its own.
 On each tick (or immediately when a due task is inserted, or consumer capacity frees up):
 1. Compute `currentSlot = nowUnixMs / SlotGranularityMs`.
 2. While the min-heap's minimum `slotId <= currentSlot`:
@@ -94,7 +106,7 @@ Each partition runs a dedicated `PartitionEngine` backed by a bounded `System.Th
 
 - **Zero lock contention**: Only the partition's single reader loop mutates the task map, carousel index, and WAL buffer.
 - **High throughput**: One partition comfortably handles tens of thousands of in-memory transitions per second; `N` partitions scale linearly across CPU cores and nodes.
-- **Backpressure**: Bounded channels and configurable `MaxInFlightPerPartition` protect memory and downstream consumers.
+- **Backpressure**: Bounded channels and configurable `MaxInFlightPerPartition` (which applies to each queue) protect memory and downstream consumers.
 
 ---
 
@@ -106,6 +118,8 @@ Every partition persists to an isolated prefix (`partitions/{partitionId}/`) usi
 - **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated.
 
 On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and rebuilds the `CarouselIndex` in memory.
+
+Queue definitions live next to the partitions (`queues/`). WAL entries and snapshots name their queue; data written before queues existed cannot be read, so such a deployment has to start from empty storage.
 
 ### Backends
 
@@ -136,14 +150,14 @@ Because partitions are self-contained, the core engine is identical in both mode
 - **Partition leasing**: Nodes compete for leases on partitions `0..N-1` (e.g. via Azure Blob Leases when using Blob storage, or Redis/PostgreSQL leases) and rebalance to hold roughly `N / LiveNodes` partitions each.
 - **Fencing tokens (`Epoch`)**: Every lease acquisition increments a monotonic `Epoch` for that partition. `IRotorStorage` rejects any WAL/snapshot write carrying a stale `Epoch`, preventing split-brain corruption if a paused node wakes up.
 - **Failover**: When a node dies, its leases expire; surviving nodes acquire the orphaned partitions, load each partition's latest snapshot + WAL tail from shared storage, and resume dispatching.
-- **Request routing**: Producers and consumers route by `hash(taskId) % N` to the owning node (or send to any node, which forwards internally over gRPC).
+- **Request routing**: Producers and consumers route by `hash(queue, taskId) % N` to the owning node (or send to any node, which forwards internally over gRPC).
 
 **Implementation notes**
 - Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
 - Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port.
-- **Consumers connect to any node** on the public port, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room on its own node's consumers first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
+- **Consumers connect to any node** on the public port, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room for a queue on its own node's consumers of it first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
   - Consumers on the owner's node are preferred, so competing consumers on different nodes are not loaded evenly until the nearer ones are full. A new node is asked within a lease renewal interval.
   - If a relay breaks, or a consumer's node leaves, the tasks on the way are redelivered when their leases expire. Lease expiry is an absolute time, so node clocks must be synchronized.
 - Distributed mode requires `AzureBlob` storage and a durability mode other than `None`.
@@ -154,7 +168,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 
 Consumer I/O is decoupled from the partition's storage commit path so slow broker or consumer ACKs never hold storage transactions or partition loops open:
 
-Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers compete for tasks, across nodes in multi-node mode (§7). A partition first reserves room with `ReserveAsync` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a partition, not across them.
+Delivery is push-based with consumer-controlled flow: each consumer subscribes with `max_in_flight`, and consumers of a queue compete for its tasks, across nodes in multi-node mode (§7). Each `Consume` stream takes one queue. A partition first reserves room with `ReserveAsync(queue, max)` and only then leases tasks, so while no consumer has room, due tasks stay `Scheduled` and nothing is written to the WAL. Room is counted per queue, so a queue whose consumers are full or absent holds back no other. Partitions waiting for room are served in the order they asked; oldest-first ordering holds within a queue of a partition, not across them.
 
 Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get one `HeartbeatResult` per task. A renewed task keeps counting against `max_in_flight`; after a reconnect, the first heartbeat counts it against the new stream. A rejected heartbeat means the lease is lost. Stream liveness alone renews nothing.
 
@@ -163,7 +177,7 @@ Over gRPC, consumers send `Heartbeat` messages on the `Consume` stream and get o
 
 ---
 
-**C# consumer SDK (`Rotor.Client`).** `RotorClient` offers `EnqueueAsync`, `DeleteAsync` and `ConsumeAsync`, whose handler returns `TaskResult.Complete()` or `TaskResult.Reschedule(...)`. It runs at most `MaxInFlight` handlers, renews each lease at a third of its duration, batches acks, and reconnects with exponential backoff, after which it renews running tasks and resends unanswered acks. A handler's token is cancelled when its lease is lost or runs out, even while disconnected; the client times this from the `lease_remaining_ms` the server sends, so its clock need not match the server's. To stop, it sends `Drain`, so that the server delivers nothing more on the stream, and waits up to `DrainTimeout` for running handlers and their acks.
+**C# consumer SDK (`Rotor.Client`).** `RotorClient` offers `CreateQueueAsync`, `DeleteQueueAsync`, `ListQueuesAsync`, and `EnqueueAsync`, `DeleteAsync` and `ConsumeAsync` on a queue, whose handler returns `TaskResult.Complete()` or `TaskResult.Reschedule(...)`. It runs at most `MaxInFlight` handlers, renews each lease at a third of its duration, batches acks, and reconnects with exponential backoff, after which it renews running tasks and resends unanswered acks. A handler's token is cancelled when its lease is lost or runs out, even while disconnected; the client times this from the `lease_remaining_ms` the server sends, so its clock need not match the server's. To stop, it sends `Drain`, so that the server delivers nothing more on the stream, and waits up to `DrainTimeout` for running handlers and their acks.
 
 ## 9. C# / .NET Solution Structure
 
@@ -196,6 +210,7 @@ Rotor.sln
   "Rotor": {
     "PartitionCount": 64,
     "SlotGranularityMs": 1000,
+    "QueueRefreshIntervalMs": 1000,
     "DefaultLeaseDurationMs": 30000,
     "Cluster": {
       "Mode": "SingleNode", // "SingleNode" | "Distributed"
@@ -253,6 +268,8 @@ Expose OpenTelemetry metrics and structured logs per partition:
 - `rotor.dispatch.lag_ms` (histogram: `now - schedule_at`)
 - `rotor.wal.flush_duration_ms` & `rotor.wal.batch_size` (histograms)
 - `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
+
+The task, dispatch lag, partition and transport metrics are tagged with `queue`; the WAL ones are not, as queues share a partition's log.
 
 ---
 

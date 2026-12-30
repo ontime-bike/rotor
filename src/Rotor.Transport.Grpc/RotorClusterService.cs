@@ -26,8 +26,8 @@ public sealed class RotorClusterService(
 
     public override async Task<ClusterEnqueueResponse> Enqueue(EnqueueRequest request, ServerCallContext context)
     {
-        var created = await Task.WhenAll(request.Tasks.Select(
-            t => RotorOperations.TryEnqueueAsync(node(), t, context.CancellationToken)));
+        var created = await OwnedAsync(() => Task.WhenAll(request.Tasks.Select(
+            t => RotorOperations.TryEnqueueAsync(node(), request.Queue, t, context.CancellationToken))));
         return new ClusterEnqueueResponse
         {
             Outcomes =
@@ -45,19 +45,19 @@ public sealed class RotorClusterService(
     public override Task<DeleteResponse> Delete(DeleteRequest request, ServerCallContext context) =>
         OwnedAsync(async () => new DeleteResponse
         {
-            Deleted = await node().DeleteAsync(request.TaskId, request.Version, context.CancellationToken)
+            Deleted = await node().DeleteAsync(request.Queue, request.TaskId, request.Version, context.CancellationToken)
         });
 
-    public override Task<AckResult> Acknowledge(Ack request, ServerCallContext context) =>
+    public override Task<AckResult> Acknowledge(ClusterAck request, ServerCallContext context) =>
         OwnedAsync(async () => new AckResult
         {
-            TaskId = request.TaskId,
-            Version = request.Version,
-            Status = await RotorOperations.AcknowledgeAsync(node(), request)
+            TaskId = request.Ack.TaskId,
+            Version = request.Ack.Version,
+            Status = await RotorOperations.AcknowledgeAsync(node(), request.Queue, request.Ack)
         });
 
-    public override Task<HeartbeatResult> Renew(TaskRef request, ServerCallContext context) =>
-        OwnedAsync(() => RotorOperations.RenewAsync(node(), request));
+    public override Task<HeartbeatResult> Renew(ClusterTaskRef request, ServerCallContext context) =>
+        OwnedAsync(() => RotorOperations.RenewAsync(node(), request.Queue, request.Task));
 
     private static async Task<T> OwnedAsync<T>(Func<Task<T>> operation)
     {
@@ -68,6 +68,10 @@ public sealed class RotorClusterService(
         catch (PartitionNotOwnedException exception)
         {
             throw new RpcException(new Status(StatusCode.FailedPrecondition, exception.Message));
+        }
+        catch (QueueNotFoundException exception)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, exception.Message));
         }
     }
 }

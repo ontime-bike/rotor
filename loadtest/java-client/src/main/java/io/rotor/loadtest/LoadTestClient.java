@@ -15,6 +15,7 @@ import io.rotor.v1.AckResult;
 import io.rotor.v1.AckStatus;
 import io.rotor.v1.ConsumeRequest;
 import io.rotor.v1.ConsumeResponse;
+import io.rotor.v1.CreateQueueRequest;
 import io.rotor.v1.EnqueueRequest;
 import io.rotor.v1.NewTask;
 import io.rotor.v1.Reschedule;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class LoadTestClient {
     private final String name = setting("CLIENT_NAME", "java");
+    private final String queue = setting("QUEUE", name);
     private final int taskCount = number("TASKS", 10_000);
     private final int payloadBytes = number("PAYLOAD_BYTES", 256);
     private final int prefetch = number("PREFETCH", 2_000);
@@ -67,6 +69,10 @@ public final class LoadTestClient {
         boolean seeded = false;
         while (true) {
             try {
+                // Repeating it is harmless, and brings back a queue that was deleted.
+                RotorGrpc.newBlockingStub(channel)
+                        .withDeadlineAfter(30, TimeUnit.SECONDS)
+                        .createQueue(CreateQueueRequest.newBuilder().setQueue(queue).build());
                 if (!seeded) {
                     seed(RotorGrpc.newBlockingStub(channel));
                     seeded = true;
@@ -81,7 +87,7 @@ public final class LoadTestClient {
 
     private void seed(RotorGrpc.RotorBlockingStub stub) {
         ByteString payload = ByteString.copyFrom(new byte[payloadBytes]);
-        EnqueueRequest.Builder request = EnqueueRequest.newBuilder();
+        EnqueueRequest.Builder request = EnqueueRequest.newBuilder().setQueue(queue);
         int bytes = 0;
         for (int i = 0; i < taskCount; i++) {
             NewTask task = NewTask.newBuilder()
@@ -93,7 +99,7 @@ public final class LoadTestClient {
             int size = CodedOutputStream.computeMessageSize(1, task);
             if (request.getTasksCount() == 500 || (bytes > 0 && bytes + size > 2 * 1024 * 1024)) {
                 stub.withDeadlineAfter(30, TimeUnit.SECONDS).enqueue(request.build());
-                request.clear();
+                request.clearTasks();
                 bytes = 0;
             }
             request.addTasks(task);
@@ -102,7 +108,7 @@ public final class LoadTestClient {
         if (request.getTasksCount() > 0) {
             stub.withDeadlineAfter(30, TimeUnit.SECONDS).enqueue(request.build());
         }
-        System.out.println("Seeded " + taskCount + " tasks.");
+        System.out.println("Seeded " + taskCount + " tasks in queue " + queue + ".");
     }
 
     /** Consumes one stream until it ends. */
@@ -135,7 +141,7 @@ public final class LoadTestClient {
 
         // Only this thread writes to the request stream.
         requests.onNext(ConsumeRequest.newBuilder()
-                .setSubscribe(Subscribe.newBuilder().setConsumer(name).setMaxInFlight(prefetch))
+                .setSubscribe(Subscribe.newBuilder().setQueue(queue).setConsumer(name).setMaxInFlight(prefetch))
                 .build());
         List<Ack> batch = new ArrayList<>();
         while (closed.getCount() > 0) {

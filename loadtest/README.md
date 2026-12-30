@@ -12,12 +12,13 @@ docker compose -f loadtest/docker-compose.yml down -v   # -v also deletes the ta
 - Prometheus: http://localhost:9090
 - Rotor: gRPC on `localhost:8080`, health on `localhost:8081/health/ready`
 
-Each client creates `TASKS` tasks and then reschedules every task it receives. With the defaults
+Each client creates its own queue and `TASKS` tasks in it, and then reschedules every task it receives. With the defaults
 (10000 tasks per client, rescheduled 1-9 s ahead) the total is about 4000 tasks/s.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `TASKS` | 10000 | Tasks per client |
+| `QUEUE` | `CLIENT_NAME` | The client's queue (set on the client service in the Compose file) |
 | `PAYLOAD_BYTES` | 256 | Payload size |
 | `PREFETCH` | 2000 | Unacknowledged tasks per client |
 | `PROCESSING_MS` | 5 | Simulated processing time per task |

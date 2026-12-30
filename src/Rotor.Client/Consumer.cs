@@ -13,6 +13,7 @@ internal sealed class Consumer(
     Proto.Rotor.RotorClient client,
     Metadata headers,
     ILogger logger,
+    string queue,
     Func<RotorTask, CancellationToken, Task<TaskResult>> handler,
     ConsumeOptions options)
 {
@@ -52,7 +53,7 @@ internal sealed class Consumer(
                     await RunStreamAsync(abort.Token);
                 }
                 catch (RpcException exception) when (exception.StatusCode is StatusCode.Unauthenticated
-                    or StatusCode.PermissionDenied or StatusCode.InvalidArgument or StatusCode.Unimplemented)
+                    or StatusCode.PermissionDenied or StatusCode.InvalidArgument or StatusCode.Unimplemented or StatusCode.NotFound)
                 {
                     throw;
                 }
@@ -119,7 +120,12 @@ internal sealed class Consumer(
                 await call.RequestStream.WriteAsync(
                     new Proto.ConsumeRequest
                     {
-                        Subscribe = new Proto.Subscribe { Consumer = options.Consumer, MaxInFlight = options.MaxInFlight }
+                        Subscribe = new Proto.Subscribe
+                        {
+                            Queue = queue,
+                            Consumer = options.Consumer,
+                            MaxInFlight = options.MaxInFlight
+                        }
                     },
                     session.Token);
                 sending = SendAsync(call.RequestStream, session.Token);

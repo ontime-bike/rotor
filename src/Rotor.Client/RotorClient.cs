@@ -51,23 +51,49 @@ public sealed class RotorClient : IDisposable
         _client = new Proto.Rotor.RotorClient(_channel);
     }
 
-    /// <summary>Returns false if a task with the ID already exists, which is then left untouched.</summary>
+    /// <summary>
+    /// Creates a queue, which tasks need before they can be added or consumed. Returns false if it already exists.
+    /// A name has 1 to 100 ASCII letters, digits, '.', '_' or '-'.
+    /// </summary>
+    public async Task<bool> CreateQueueAsync(string queue, CancellationToken cancellationToken = default)
+    {
+        var request = new Proto.CreateQueueRequest { Queue = queue };
+        return (await _client.CreateQueueAsync(request, _headers, cancellationToken: cancellationToken)).Created;
+    }
+
+    /// <summary>Deletes a queue and its tasks, and stops its consumers. Returns false if it does not exist.</summary>
+    public async Task<bool> DeleteQueueAsync(string queue, CancellationToken cancellationToken = default)
+    {
+        var request = new Proto.DeleteQueueRequest { Queue = queue };
+        return (await _client.DeleteQueueAsync(request, _headers, cancellationToken: cancellationToken)).Deleted;
+    }
+
+    public async Task<IReadOnlyList<string>> ListQueuesAsync(CancellationToken cancellationToken = default) =>
+        (await _client.ListQueuesAsync(
+            new Proto.ListQueuesRequest(), _headers, cancellationToken: cancellationToken)).Queues;
+
+    /// <summary>
+    /// Returns false if the queue already has a task with the ID, which is then left untouched. Throws an
+    /// <see cref="RpcException"/> with <see cref="StatusCode.NotFound"/> if the queue does not exist.
+    /// </summary>
     public async Task<bool> EnqueueAsync(
+        string queue,
         string taskId,
         ReadOnlyMemory<byte> payload,
         DateTimeOffset? scheduleAt = null,
         CancellationToken cancellationToken = default) =>
-        (await EnqueueAsync([new NewRotorTask(taskId, payload, scheduleAt)], cancellationToken))[0];
+        (await EnqueueAsync(queue, [new NewRotorTask(taskId, payload, scheduleAt)], cancellationToken))[0];
 
     /// <summary>
     /// Returns one entry per task, false where the ID already existed. Large lists are sent in several requests,
     /// so a failure can leave some of the tasks created.
     /// </summary>
     public async Task<IReadOnlyList<bool>> EnqueueAsync(
-        IEnumerable<NewRotorTask> tasks, CancellationToken cancellationToken = default)
+        string queue, IEnumerable<NewRotorTask> tasks, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrEmpty(queue);
         var created = new List<bool>();
-        var request = new Proto.EnqueueRequest();
+        var request = new Proto.EnqueueRequest { Queue = queue };
         var bytes = 0;
         foreach (var task in tasks)
         {
@@ -98,36 +124,40 @@ public sealed class RotorClient : IDisposable
         {
             var response = await _client.EnqueueAsync(request, _headers, cancellationToken: cancellationToken);
             created.AddRange(response.Created);
-            request = new Proto.EnqueueRequest();
+            request = new Proto.EnqueueRequest { Queue = queue };
             bytes = 0;
         }
     }
 
     /// <summary>Returns false if the task does not exist or is at another version. A new task is at version 1.</summary>
-    public async Task<bool> DeleteAsync(string taskId, long version, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(
+        string queue, string taskId, long version, CancellationToken cancellationToken = default)
     {
-        var request = new Proto.DeleteRequest { TaskId = taskId, Version = version };
+        var request = new Proto.DeleteRequest { Queue = queue, TaskId = taskId, Version = version };
         return (await _client.DeleteAsync(request, _headers, cancellationToken: cancellationToken)).Deleted;
     }
 
     /// <summary>
-    /// Runs the handler for each task delivered, renewing its lease until it returns, and reconnects whenever
+    /// Runs the handler for each task delivered from the queue, renewing its lease until it returns, and reconnects whenever
     /// the stream breaks. Delivery is at least once. A task whose handler throws is delivered again when its lease
     /// expires. The handler's token is cancelled if the lease is lost or runs out, or the drain timeout passes.
     /// <para>
     /// Cancelling <paramref name="cancellationToken"/> stops the consumer: running handlers finish and are
-    /// acknowledged, and the method returns. It throws only if the server refuses the consumer.
+    /// acknowledged, and the method returns. It throws only if the server refuses the consumer, as it does when
+    /// the queue does not exist or is deleted.
     /// </para>
     /// </summary>
     public Task ConsumeAsync(
+        string queue,
         Func<RotorTask, CancellationToken, Task<TaskResult>> handler,
         ConsumeOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         options ??= new ConsumeOptions();
+        ArgumentException.ThrowIfNullOrEmpty(queue);
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxInFlight);
-        return new Consumer(_client, _headers, _logger, handler, options).RunAsync(cancellationToken);
+        return new Consumer(_client, _headers, _logger, queue, handler, options).RunAsync(cancellationToken);
     }
 
     public void Dispose()
