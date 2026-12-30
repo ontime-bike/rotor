@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Google.Protobuf;
@@ -15,6 +16,8 @@ namespace Rotor.Integration.Tests;
 
 internal sealed class TestHost : IAsyncDisposable
 {
+    private static readonly ConcurrentDictionary<int, bool> HandedOut = new();
+
     private readonly WebApplication _app;
     private readonly GrpcChannel _channel;
 
@@ -79,11 +82,19 @@ internal sealed class TestHost : IAsyncDisposable
         Http.Dispose();
     }
 
+    // The system may offer a port again before the host it was meant for has bound it.
     public static int FreePort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        while (true)
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            if (HandedOut.TryAdd(port, true))
+            {
+                return port;
+            }
+        }
     }
 }
 

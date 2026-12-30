@@ -142,8 +142,8 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
-- Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on the same port. It has no authentication, so the port must stay private.
-- **Consumers connect to any node**, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room on its own node's consumers first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
+- Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port.
+- **Consumers connect to any node** on the public port, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room on its own node's consumers first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
   - Consumers on the owner's node are preferred, so competing consumers on different nodes are not loaded evenly until the nearer ones are full. A new node is asked within a lease renewal interval.
   - If a relay breaks, or a consumer's node leaves, the tasks on the way are redelivered when their leases expire. Lease expiry is an absolute time, so node clocks must be synchronized.
 - Distributed mode requires `AzureBlob` storage and a durability mode other than `None`.
@@ -222,6 +222,24 @@ Rotor.sln
 ```
 
 ---
+
+### Security
+
+Each gRPC listener is a Kestrel endpoint. `Grpc` (:8080) serves clients. `Internal` (`http://0.0.0.0:8082` unless configured, opened only in Distributed mode) serves other nodes. Each rejects the other's service, but the internal port should still not be reachable by clients.
+
+| Setting (`Rotor:Security:`) | Effect |
+|---|---|
+| `Client:Token` | Calls on `Grpc` must send `authorization: Bearer <token>`. |
+| `Client:ClientCaPath` | `Grpc` requires a client certificate issued by this CA (PEM). |
+| `Cluster:Token` | Nodes send it and require it on `Internal`. |
+| `Cluster:CaPath` | CA that signs node certificates; the system's authorities are trusted when unset. |
+| `Cluster:CertificatePath`, `Cluster:KeyPath` | Certificate a node presents to other nodes (PEM). |
+| `Cluster:RequireClientCertificate` | `Internal` requires a certificate issued by `CaPath`. |
+
+- TLS is on when an endpoint's `Url` is `https://`, with `Certificate:Path` and `Certificate:KeyPath` under `Kestrel:Endpoints:<name>`. For the internal port, `AdvertisedAddress` must be `https://` too, with a host name the certificate covers.
+- A node certificate used for mutual TLS needs both the server and client authentication usages. Give nodes a CA of their own: any certificate it signs is accepted as a node.
+- Everything is off by default. A token sent without TLS can be read on the network. Tokens are shared secrets, with no per-client identity, and changing one or a certificate needs a restart.
+- The health endpoints (:8081 and gRPC health) are not authenticated.
 
 ## 11. Observability
 

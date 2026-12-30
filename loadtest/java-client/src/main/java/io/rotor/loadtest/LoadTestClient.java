@@ -2,8 +2,12 @@ package io.rotor.loadtest;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
+import io.grpc.Channel;
+import io.grpc.ClientInterceptors;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
+import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import io.rotor.v1.Ack;
 import io.rotor.v1.AckBatch;
@@ -47,9 +51,17 @@ public final class LoadTestClient {
     }
 
     private void run(String address) throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forTarget(address.replaceFirst("^https?://", ""))
-                .usePlaintext()
-                .build();
+        ManagedChannelBuilder<?> builder = ManagedChannelBuilder.forTarget(address.replaceFirst("^https?://", ""));
+        if (!address.startsWith("https://")) {
+            builder.usePlaintext();
+        }
+        Metadata headers = new Metadata();
+        String token = setting("ROTOR_TOKEN", "");
+        if (!token.isEmpty()) {
+            headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token);
+        }
+        ManagedChannel connection = builder.build();
+        Channel channel = ClientInterceptors.intercept(connection, MetadataUtils.newAttachHeadersInterceptor(headers));
         reportEveryFiveSeconds();
 
         boolean seeded = false;

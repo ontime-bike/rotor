@@ -11,12 +11,14 @@ using ClusterClient = Rotor.Transport.Grpc.Cluster.V1.RotorCluster.RotorClusterC
 namespace Rotor.Transport.Grpc;
 
 /// <summary>Applies each request on the node that owns the task's partition, which without a locator is this one.</summary>
-public sealed class RotorRouter(Func<RotorNode> node, IPartitionLocator? locator = null) : IDisposable
+public sealed class RotorRouter(
+    Func<RotorNode> node, IPartitionLocator? locator = null, ClusterConnector? connector = null) : IDisposable
 {
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(200);
 
     private readonly ConcurrentDictionary<string, GrpcChannel> _channels = new();
+    private readonly ClusterConnector _connector = connector ?? new ClusterConnector();
     private readonly Lock _gate = new();
     private Task _refresh = Task.CompletedTask;
     private long _refreshedAt;
@@ -115,7 +117,7 @@ public sealed class RotorRouter(Func<RotorNode> node, IPartitionLocator? locator
 
                 if (locator.AddressOf(partitionId) is { } address)
                 {
-                    var channel = _channels.GetOrAdd(address, static a => GrpcChannel.ForAddress(a));
+                    var channel = _channels.GetOrAdd(address, _connector.Connect);
                     return await remote(new ClusterClient(channel));
                 }
             }
@@ -124,6 +126,12 @@ public sealed class RotorRouter(Func<RotorNode> node, IPartitionLocator? locator
             }
             catch (RpcException exception) when (exception.StatusCode == StatusCode.FailedPrecondition)
             {
+            }
+            catch (RpcException exception) when (exception.StatusCode == StatusCode.Unauthenticated)
+            {
+                // The caller's own credentials are not at fault.
+                throw new RpcException(new Status(
+                    StatusCode.Internal, "Another node rejected this node's cluster credentials."));
             }
 
             if (Stopwatch.GetElapsedTime(started) >= CallTimeout)

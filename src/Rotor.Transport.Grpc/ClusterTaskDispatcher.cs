@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using Microsoft.Extensions.Logging;
 using Rotor.Core.Cluster;
 using Rotor.Core.Dispatch;
 using Rotor.Transport.Grpc.Cluster.V1;
@@ -9,13 +10,18 @@ namespace Rotor.Transport.Grpc;
 /// Dispatches to the consumers of this node and, once those have no room, to the consumers of other nodes. Reserved
 /// slots are interchangeable, so only their number on each node is tracked.
 /// </summary>
-public sealed class ClusterTaskDispatcher(GrpcTaskDispatcher local, IPartitionLocator locator, TimeProvider time)
-    : ITaskDispatcher, IDisposable
+public sealed class ClusterTaskDispatcher(
+    GrpcTaskDispatcher local,
+    IPartitionLocator locator,
+    TimeProvider time,
+    ClusterConnector? connector = null,
+    ILogger<ClusterTaskDispatcher>? logger = null) : ITaskDispatcher, IDisposable
 {
     // Leaves room for one more task below the limit the receiving node accepts.
     private const int MaxBatchBytes = 2 * 1024 * 1024;
     private static readonly TimeSpan AskInterval = TimeSpan.FromSeconds(1);
 
+    private readonly ClusterConnector _connector = connector ?? new ClusterConnector();
     private readonly Lock _gate = new();
     private readonly Dictionary<string, PeerLink> _links = [];
 
@@ -204,7 +210,7 @@ public sealed class ClusterTaskDispatcher(GrpcTaskDispatcher local, IPartitionLo
 
                 if (!_links.TryGetValue(address, out var link))
                 {
-                    _links[address] = link = new PeerLink(address);
+                    _links[address] = link = new PeerLink(address, _connector, logger);
                 }
 
                 asked[address] = (link, link.ReserveAsync(max, cancellationToken));

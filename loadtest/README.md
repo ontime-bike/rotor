@@ -25,6 +25,7 @@ Each client creates `TASKS` tasks and then reschedules every task it receives. W
 | `PAST_RATIO` | 0.02 | Share rescheduled up to 1 s in the past |
 | `ROTOR_STORAGE` | FileSystem | `FileSystem` or `Memory` |
 | `ROTOR_DURABILITY` | CommitWindow | `None`, `Immediate` or `CommitWindow` |
+| `ROTOR_CLIENT_TOKEN` | none | Bearer token clients must send |
 
 For example: `TASKS=50000 ROTOR_DURABILITY=Immediate docker compose -f loadtest/docker-compose.yml up -d`.
 
@@ -45,6 +46,8 @@ docker compose -f loadtest/docker-compose.cluster.yml down -v
 - Dashboard and Prometheus as above
 
 The client variables above and `ROTOR_DURABILITY` (`Immediate` or `CommitWindow`) apply; `ROTOR_STORAGE` does not.
+Clients and nodes authenticate with the made-up tokens `ROTOR_CLIENT_TOKEN` and `ROTOR_CLUSTER_TOKEN`. Nodes reach each
+other on port 8082, which is not published. Neither setup uses TLS.
 
 Envoy balances streams, not load: each client holds one `Consume` stream, so at least one node has no consumer and its
 tasks are forwarded to another. The dashboard's "Dispatched by owner node" and "Sent to consumers by node" panels show
@@ -59,4 +62,4 @@ docker compose -f loadtest/docker-compose.cluster.yml start rotor-3
 
 Its partitions move to the other nodes, and consumers connected to it reconnect. While partitions move, some
 acknowledgments can be rejected; those tasks are redelivered when their leases expire. Envoy does not expose the
-internal cluster service, but nothing is authenticated.
+internal cluster service.

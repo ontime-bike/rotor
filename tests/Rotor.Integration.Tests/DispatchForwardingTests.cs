@@ -206,8 +206,8 @@ public sealed class DispatchForwardingTests
 
     private async Task<TestHost> StartNodeAsync(string nodeId, IRotorStorage storage, params string[] settings)
     {
-        var port = TestHost.FreePort();
-        var node = new ClusterNode(nodeId, $"http://127.0.0.1:{port}");
+        var address = $"http://127.0.0.1:{TestHost.FreePort()}";
+        var node = new ClusterNode(nodeId, address);
         return await TestHost.StartAsync(
             services =>
             {
@@ -220,8 +220,9 @@ public sealed class DispatchForwardingTests
                     Interval = TimeSpan.FromMilliseconds(100)
                 });
             },
-            port,
+            null,
             [
+                $"--Kestrel:Endpoints:Internal:Url={address}",
                 "--Rotor:Cluster:Mode=Distributed",
                 "--Rotor:Cluster:AdvertisedAddress=unused",
                 "--Rotor:Storage:Provider=AzureBlob",

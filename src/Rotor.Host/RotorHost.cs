@@ -26,7 +26,15 @@ public static class RotorHost
         if (distributed)
         {
             AddDistributed(builder.Services, cluster, storageSection);
+        }
+        else
+        {
+            builder.Services.AddSingleton<IPartitionCoordinator, SingleNodeCoordinator>();
+        }
 
+        RotorSecurity.Configure(builder, distributed);
+        if (distributed)
+        {
             // Frees the room held for a node that vanished without closing its connection.
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
@@ -34,13 +42,11 @@ public static class RotorHost
                 kestrel.Limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(10);
             });
         }
-        else
-        {
-            builder.Services.AddSingleton<IPartitionCoordinator, SingleNodeCoordinator>();
-        }
 
         builder.Services.AddSingleton(services => new RotorRouter(
-            services.GetRequiredService<Func<RotorNode>>(), services.GetService<IPartitionLocator>()));
+            services.GetRequiredService<Func<RotorNode>>(),
+            services.GetService<IPartitionLocator>(),
+            services.GetService<ClusterConnector>()));
         builder.Services.AddSingleton<GrpcTaskDispatcher>();
         if (distributed)
         {
@@ -55,8 +61,20 @@ public static class RotorHost
         builder.Services.AddSingleton<Func<RotorNode>>(services => () => services.GetRequiredService<RotorNodeService>().Node);
         builder.Services.AddHostedService(services => services.GetRequiredService<RotorNodeService>());
         // A relayed task is a little larger than the request that enqueued it, which may be at the default limit.
-        builder.Services.AddGrpc()
+        var grpcServices = builder.Services.AddGrpc()
             .AddServiceOptions<RotorClusterService>(grpc => grpc.MaxReceiveMessageSize = 8 * 1024 * 1024);
+        if (RotorSecurity.ClientToken(builder.Configuration) is { } clientToken)
+        {
+            grpcServices.AddServiceOptions<RotorGrpcService>(
+                grpc => grpc.Interceptors.Add<BearerTokenInterceptor>(clientToken));
+        }
+
+        if (RotorSecurity.ClusterToken(builder.Configuration) is { } clusterToken)
+        {
+            grpcServices.AddServiceOptions<RotorClusterService>(
+                grpc => grpc.Interceptors.Add<BearerTokenInterceptor>(clusterToken));
+        }
+
         builder.Services.AddGrpcHealthChecks().AddCheck<RotorHealthCheck>("rotor", tags: ["ready"]);
 
         // Exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set.
@@ -71,8 +89,14 @@ public static class RotorHost
 
         configure?.Invoke(builder.Services);
         var app = builder.Build();
+        RotorSecurity.IsolateClusterService(app);
         if (distributed)
         {
+            if (!RotorSecurity.AuthenticatesNodes(app.Configuration))
+            {
+                app.Logger.LogWarning("The internal gRPC port accepts any caller; keep it private");
+            }
+
             app.MapGrpcService<RotorClusterService>();
         }
 
