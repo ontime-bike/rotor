@@ -161,11 +161,22 @@ spec:
       sectionName: {{ $webParent }}
   rules:
     # Reads only: the OTLP receiver takes POSTs, which must not come from outside.
+    # One rule per method: ReplacePrefixMatch allows a single match in a rule.
     - matches:
         - method: GET
           path:
             type: PathPrefix
             value: /prometheus
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ $full }}-prometheus
+          port: 9090
+    - matches:
         - method: HEAD
           path:
             type: PathPrefix
