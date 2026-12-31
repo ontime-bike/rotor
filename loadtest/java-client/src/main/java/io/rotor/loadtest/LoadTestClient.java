@@ -9,15 +9,20 @@ import io.rotor.client.RotorClientOptions;
 import io.rotor.client.RotorConsumer;
 import io.rotor.client.RotorTask;
 import io.rotor.client.TaskResult;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 public final class LoadTestClient {
     private final String name = setting("CLIENT_NAME", "java");
@@ -29,6 +34,12 @@ public final class LoadTestClient {
     private final int minDelayMs = number("RESCHEDULE_MIN_MS", 1_000);
     private final int maxDelayMs = Math.max(minDelayMs, number("RESCHEDULE_MAX_MS", 9_000));
     private final double pastRatio = Double.parseDouble(setting("PAST_RATIO", "0.02"));
+
+    // "queue:period,..." consumes existing tasks at a fixed period instead of seeding QUEUE.
+    private final String subscribed = setting("SUBSCRIPTIONS", "");
+    private final List<Subscription> subscriptions = subscribed.isEmpty()
+            ? List.of(new Subscription(queue, minDelayMs, maxDelayMs))
+            : Stream.of(subscribed.split(",")).map(text -> Subscription.parse(text.trim())).toList();
 
     private final AtomicLong received = new AtomicLong();
     private final AtomicLong accepted = new AtomicLong();
@@ -56,23 +67,34 @@ public final class LoadTestClient {
         }));
         reportEveryFiveSeconds();
 
-        boolean seeded = false;
+        boolean seeded = !subscribed.isEmpty() || taskCount == 0;
         while (!stopping) {
+            List<RotorConsumer> consumers = new ArrayList<>();
             try {
                 // Repeating it is harmless, and brings back a queue that was deleted.
-                client.createQueue(queue);
+                for (Subscription subscription : subscriptions) {
+                    client.createQueue(subscription.queue());
+                }
                 if (!seeded) {
                     seed(client);
                     seeded = true;
                 }
-                RotorConsumer consumer = client.consume(queue, (task, context) -> process(task), options);
-                consumer.completion().join();
+                for (Subscription subscription : subscriptions) {
+                    consumers.add(client.consume(
+                            subscription.queue(), (task, context) -> process(subscription, task), options));
+                }
+                CompletableFuture.anyOf(consumers.stream()
+                                .map(consumer -> consumer.completion().toCompletableFuture())
+                                .toArray(CompletableFuture[]::new))
+                        .join();
             } catch (StatusRuntimeException | CompletionException exception) {
                 System.out.println("Connection lost, retrying: " + exception.getMessage());
             } catch (IllegalStateException exception) {
                 if (!stopping) {
                     throw exception;
                 }
+            } finally {
+                consumers.forEach(RotorConsumer::close);
             }
             Thread.sleep(1000);
         }
@@ -89,14 +111,22 @@ public final class LoadTestClient {
         System.out.println("Seeded " + taskCount + " tasks in queue " + queue + ".");
     }
 
-    private TaskResult process(RotorTask task) throws InterruptedException {
+    private TaskResult process(Subscription subscription, RotorTask task) throws InterruptedException {
         received.incrementAndGet();
         Thread.sleep(processingMs);
         ThreadLocalRandom random = ThreadLocalRandom.current();
         Instant now = Instant.now();
-        return TaskResult.reschedule(random.nextDouble() < pastRatio
-                ? now.minusMillis(random.nextInt(1, 1000))
-                : now.plusMillis(random.nextInt(minDelayMs, maxDelayMs + 1)));
+        if (random.nextDouble() < pastRatio) {
+            return TaskResult.reschedule(now.minusMillis(random.nextInt(1, 1000)));
+        }
+        int min = subscription.minDelayMs();
+        int max = subscription.maxDelayMs();
+        // With a fixed period the next run keeps the task's phase, skipping the runs that were missed.
+        if (min == max && min > 0) {
+            long late = Math.max(0, Duration.between(task.scheduledAt(), now).toMillis());
+            return TaskResult.reschedule(task.scheduledAt().plusMillis((late / min + 1) * min));
+        }
+        return TaskResult.reschedule(now.plusMillis(random.nextInt(min, max + 1)));
     }
 
     private void reportEveryFiveSeconds() {
@@ -115,5 +145,24 @@ public final class LoadTestClient {
 
     private static int number(String key, int fallback) {
         return Integer.parseInt(setting(key, Integer.toString(fallback)));
+    }
+
+    private record Subscription(String queue, int minDelayMs, int maxDelayMs) {
+        private static final Pattern FORMAT = Pattern.compile("([^:]+):(\\d+)(ms|s|m|h)");
+
+        static Subscription parse(String text) {
+            Matcher match = FORMAT.matcher(text);
+            if (!match.matches()) {
+                throw new IllegalArgumentException("'" + text + "' is not queue:period, such as jobs:5m.");
+            }
+            int unit = switch (match.group(3)) {
+                case "ms" -> 1;
+                case "s" -> 1_000;
+                case "m" -> 60_000;
+                default -> 3_600_000;
+            };
+            int milliseconds = Math.multiplyExact(Integer.parseInt(match.group(2)), unit);
+            return new Subscription(match.group(1), milliseconds, milliseconds);
+        }
     }
 }

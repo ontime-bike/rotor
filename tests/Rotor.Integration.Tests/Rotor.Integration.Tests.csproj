@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rotor.Client\Rotor.Client.csproj" />
     <ProjectReference Include="..\..\src\Rotor.Host\Rotor.Host.csproj" />
+    <ProjectReference Include="..\..\src\Rotor.Cli\Rotor.Cli.csproj" />
   </ItemGroup>
 
 </Project>

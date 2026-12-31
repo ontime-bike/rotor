@@ -32,6 +32,71 @@ For example: `TASKS=50000 ROTOR_DURABILITY=Immediate docker compose -f loadtest/
 
 Tasks rescheduled into the past count their distance to now as dispatch lag, so they show up in its high percentiles.
 
+## Ten million tasks
+
+Here the tasks and their consumers are set up separately. `docker-compose.10m.yml` turns the clients into
+consumers, which only reschedule tasks, and `scenarios/10m.sh` adds the tasks with the command-line tool.
+
+| Queues | Tasks each | Period | Consumer | Executions/s |
+| --- | --- | --- | --- | --- |
+| `hourly-8m` | 8,000,000 | 1 hour | `csharp-client` | ~2,222 |
+| `hourly-20k` | 20,000 | 1 hour | `csharp-client` | ~6 |
+| `every-5m-01` to `every-5m-10` | 200,000 | 5 minutes | `java-client` | ~6,667 in total |
+
+Stop the other setups first, as they use the same ports. To try it at 1% of the size, on Linux, macOS or WSL:
+
+```sh
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml up -d --build
+SCALE=0.01 loadtest/scenarios/10m.sh
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml logs -f csharp-client java-client
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml down -v
+```
+
+Leave out `SCALE` for the full size. The rate scales with it.
+
+The script spreads each queue's first runs over its period, so the load is even once seeding ends. Running it again
+leaves existing tasks as they are; use `down -v` first to change the size. It also reads `PAYLOAD_BYTES`,
+`SEED_CONCURRENCY` and `ROTOR_CLIENT_TOKEN`.
+
+A consumer takes its queues and periods from `SUBSCRIPTIONS`, as `queue:period` pairs separated by commas, with a
+period such as `30s`, `5m` or `1h`. It then adds no tasks. Runs missed while the server or consumer was away are
+skipped, not replayed. `PREFETCH` applies to each queue; the Java consumer's is `JAVA_PREFETCH`, 200 by default.
+
+## Command-line tool
+
+`src/Rotor.Cli` manages queues and adds tasks, for use in scripts:
+
+```sh
+dotnet run --project src/Rotor.Cli -c Release -- help
+dotnet run --project src/Rotor.Cli -c Release -- seed --create-queue --queue jobs --tasks 1000 --spread 5m
+```
+
+Without the .NET SDK, build `loadtest/Dockerfile.cli` and run it on the Compose network:
+
+```sh
+docker build -t rotor-cli -f loadtest/Dockerfile.cli .
+docker run --rm --network rotor-loadtest_default -e ROTOR_ADDRESS=http://rotor:8080 rotor-cli list-queues
+```
+
+The commands are `create-queue`, `delete-queue`, `list-queues` and `seed`. It does not take TLS certificates.
+
+### Sizing
+
+Measured over 13 minutes at full size on one 8-core, 31 GB machine running the server, both clients, Prometheus
+and Grafana, with 256-byte payloads and the default `FileSystem` storage and `CommitWindow` durability:
+
+- The script seeded all queues in 44 seconds, and each queue then held its target rate on average.
+- The server used about 2 cores and 7 GiB of memory, rising to 13 GiB with the first snapshot. Give Docker at
+  least 16 GB.
+- `/data` peaked at about 4 GB. Allow at least 10 GB of disk, more for larger payloads.
+- A restart of the server was ready again in under 30 seconds.
+
+A snapshot rewrites every task of a partition while that partition waits, so the scenario takes them every
+10 minutes or 500,000 operations (`SNAPSHOT_INTERVAL_SECONDS`, `SNAPSHOT_INTERVAL_OPS`) instead of every minute
+or 50,000. Longer intervals mean more log to replay after a restart. The rates dipped briefly around the first
+snapshot. The scenario keeps the default of 64 partitions, about 156,000 tasks each. The partition count was not
+tuned. The 10-million scenario has no cluster variant.
+
 ## Cluster behind a load balancer
 
 `docker-compose.cluster.yml` runs three Rotor nodes in `Distributed` mode on shared Azurite storage, with Envoy in

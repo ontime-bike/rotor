@@ -1,0 +1,27 @@
+# Consumers of the 10 million task scenario. Use together with docker-compose.yml, and add the tasks with
+# scenarios/10m.sh.
+name: rotor-loadtest-10m
+
+services:
+  rotor:
+    environment:
+      # Snapshots rewrite every task of a partition, so take them less often than by default.
+      Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-500000}
+      Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-600}
+    healthcheck:
+      # Recovering millions of tasks after a restart takes a while.
+      start_period: 10m
+
+  csharp-client:
+    environment:
+      SUBSCRIPTIONS: hourly-8m:1h,hourly-20k:1h
+      PAST_RATIO: "0"
+
+  java-client:
+    environment:
+      SUBSCRIPTIONS: >-
+        every-5m-01:5m,every-5m-02:5m,every-5m-03:5m,every-5m-04:5m,every-5m-05:5m,
+        every-5m-06:5m,every-5m-07:5m,every-5m-08:5m,every-5m-09:5m,every-5m-10:5m
+      PAST_RATIO: "0"
+      # Per queue. The Java client uses a thread for each unacknowledged task.
+      PREFETCH: ${JAVA_PREFETCH:-200}
