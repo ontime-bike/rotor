@@ -83,7 +83,7 @@ for ACME and only redirects to HTTPS. Grafana then requires the admin login
 deploy/aks-gateway.sh            # env: KUBE_CONTEXT, ALLOWED, EMAIL, ACME_SERVER
 ```
 
-Afterwards: Grafana `https://<host>/` (login), Prometheus `https://<host>/prometheus`, rotor's gRPC endpoint
+Afterwards: Grafana `https://<host>/` (login), Prometheus `https://<host>/prometheus` (GET and HEAD only), rotor's gRPC endpoint
 `https://<host>:8443`. Envoy terminates TLS and forwards plaintext inside the cluster (the deployment sets
 `Kestrel__AllowAlternateSchemes`, which the forwarded `https` scheme needs on a cleartext endpoint).
 

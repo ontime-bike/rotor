@@ -1,4 +1,7 @@
 {{- if .Values.gateway.enabled }}
+{{- if .Values.tls.existingSecret }}
+{{- fail "gateway.enabled needs tls.existingSecret unset: the Gateway forwards plaintext gRPC to Rotor (gateway.tls terminates TLS)" }}
+{{- end }}
 {{- $full := include "rotor.fullname" . -}}
 {{- $g := .Values.gateway -}}
 {{- $webParent := ternary "https" "http" $g.tls.enabled -}}
@@ -157,8 +160,14 @@ spec:
     - name: {{ $full }}
       sectionName: {{ $webParent }}
   rules:
+    # Reads only: the OTLP receiver takes POSTs, which must not come from outside.
     - matches:
-        - path:
+        - method: GET
+          path:
+            type: PathPrefix
+            value: /prometheus
+        - method: HEAD
+          path:
             type: PathPrefix
             value: /prometheus
       filters:

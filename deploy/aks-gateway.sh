@@ -29,7 +29,15 @@ if [ -z "$hostname" ]; then
     location=$(terraform -chdir=$TF output -raw location 2>/dev/null || awk -F'"' '/^location/ {print $2}' $TF/terraform.tfvars)
     hostname="$label.$location.cloudapp.azure.com"
 fi
-echo "Hostname: $hostname   allow-list: $ALLOWED/32   ACME: $server"
+# ALLOWED takes addresses and CIDRs, separated by commas or spaces.
+cidrs=()
+for entry in ${ALLOWED//,/ }; do
+    [[ $entry =~ ^([0-9]+\.){3}[0-9]+$ ]] && entry+=/32
+    cidrs+=("$entry")
+done
+[ ${#cidrs[@]} -gt 0 ] || { echo "No allowed source: set ALLOWED." >&2; exit 1; }
+allowed=$(IFS=,; echo "${cidrs[*]}")
+echo "Hostname: $hostname   allow-list: $allowed   ACME: $server"
 
 helm --kube-context "$KUBE_CONTEXT" upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
     --version "$ENVOY_GATEWAY_VERSION" -n envoy-gateway-system --create-namespace \
@@ -67,7 +75,7 @@ helm --kube-context "$KUBE_CONTEXT" upgrade rotor deploy/helm/rotor -n "$NAMESPA
     --set gateway.tls.enabled=true \
     --set "gateway.tls.acme.server=$server" \
     --set "gateway.tls.acme.email=$EMAIL" \
-    --set "gateway.allowedSourceRanges={$ALLOWED/32}" \
+    --set "gateway.allowedSourceRanges={$allowed}" \
     --set monitoring.grafana.anonymous=false \
     --wait --timeout 10m
 

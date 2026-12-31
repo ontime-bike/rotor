@@ -1,3 +1,6 @@
+{{- if and .Values.azurite.enabled (or .Values.storage.existingSecret .Values.storage.serviceUri) }}
+{{- fail "azurite.enabled replaces Azure storage: unset storage.existingSecret and storage.serviceUri" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
