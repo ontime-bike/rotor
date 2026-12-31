@@ -11,6 +11,8 @@ x-load: &load
   RESCHEDULE_MIN_MS: ${RESCHEDULE_MIN_MS:-1000}
   RESCHEDULE_MAX_MS: ${RESCHEDULE_MAX_MS:-9000}
   PAST_RATIO: ${PAST_RATIO:-0.02}
+  INITIAL_SPREAD_MS: ${INITIAL_SPREAD_MS:-}
+  SEED_CONCURRENCY: ${SEED_CONCURRENCY:-8}
 
 # The storage account is made up and exists only inside this Azurite.
 x-rotor-env: &rotor-env

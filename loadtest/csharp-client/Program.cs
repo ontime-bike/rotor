@@ -11,6 +11,8 @@ var processingMs = Number("PROCESSING_MS", 5);
 var minDelayMs = Number("RESCHEDULE_MIN_MS", 1_000);
 var maxDelayMs = Math.Max(minDelayMs, Number("RESCHEDULE_MAX_MS", 9_000));
 var pastRatio = double.Parse(Setting("PAST_RATIO", "0.02"), System.Globalization.CultureInfo.InvariantCulture);
+var initialSpreadMs = Number("INITIAL_SPREAD_MS", maxDelayMs);
+var seedConcurrency = Math.Max(1, Number("SEED_CONCURRENCY", 8));
 
 using var stop = new CancellationTokenSource();
 using var sigterm = System.Runtime.InteropServices.PosixSignalRegistration.Create(
@@ -32,13 +34,15 @@ using var client = new RotorClient(new RotorClientOptions
     Token = Setting("ROTOR_TOKEN", "")
 });
 
-long received = 0, accepted = 0, rejected = 0;
+long received = 0, accepted = 0, rejected = 0, seeded = 0;
+int claimed = 0;
 
 var reporting = ReportAsync();
 try
 {
-    await SeedAsync();
-    await client.ConsumeAsync(
+    await RetryAsync(() => client.CreateQueueAsync(queue, stop.Token));
+    // Consuming while seeding keeps the tasks that fall due during a long seed from piling up.
+    var consuming = client.ConsumeAsync(
         queue,
         ProcessAsync,
         new ConsumeOptions
@@ -49,6 +53,9 @@ try
                 ref ack.Status == AcknowledgmentStatus.Accepted ? ref accepted : ref rejected)
         },
         stop.Token);
+    await Task.WhenAll(Enumerable.Range(0, seedConcurrency).Select(_ => SeedAsync()));
+    Console.WriteLine($"Seeded {taskCount} tasks in queue {queue}.");
+    await consuming;
 }
 catch (Exception exception) when (stop.IsCancellationRequested
     && exception is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled })
@@ -59,28 +66,40 @@ await reporting;
 
 async Task SeedAsync()
 {
+    const int batchSize = 500;
     var payload = new byte[payloadBytes];
-    var tasks = Enumerable.Range(0, taskCount).Select(i => new NewRotorTask(
-        $"{name}-{i}",
-        payload,
-        DateTimeOffset.UtcNow.AddMilliseconds(Random.Shared.Next(0, maxDelayMs + 1)))).ToList();
+    int first;
+    while ((first = Interlocked.Add(ref claimed, batchSize) - batchSize) < taskCount)
+    {
+        var tasks = Enumerable.Range(first, Math.Min(batchSize, taskCount - first)).Select(i => new NewRotorTask(
+            $"{name}-{i}",
+            payload,
+            DateTimeOffset.UtcNow.AddMilliseconds(Random.Shared.Next(0, initialSpreadMs + 1)))).ToList();
+        // Repeating it is harmless: existing tasks are left untouched.
+        await RetryAsync(() => client.EnqueueAsync(queue, tasks, stop.Token));
+        Interlocked.Add(ref seeded, tasks.Count);
+    }
+}
+
+async Task RetryAsync(Func<Task> call)
+{
     while (true)
     {
         try
         {
-            // Repeating it is harmless: existing tasks are left untouched.
-            await client.CreateQueueAsync(queue, stop.Token);
-            await client.EnqueueAsync(queue, tasks, stop.Token);
-            break;
+            await call();
+            return;
         }
         catch (RpcException exception) when (!stop.IsCancellationRequested)
         {
             Console.WriteLine($"Seeding failed, retrying: {exception.Status.Detail}");
             await Task.Delay(1000, stop.Token);
+            if (exception.StatusCode == StatusCode.NotFound)
+            {
+                await RetryAsync(() => client.CreateQueueAsync(queue, stop.Token));
+            }
         }
     }
-
-    Console.WriteLine($"Seeded {taskCount} tasks in queue {queue}.");
 }
 
 async Task<TaskResult> ProcessAsync(RotorTask task, CancellationToken cancellationToken)
@@ -91,9 +110,19 @@ async Task<TaskResult> ProcessAsync(RotorTask task, CancellationToken cancellati
         await Task.Delay(processingMs, cancellationToken);
     }
 
-    var delayMs = Random.Shared.NextDouble() < pastRatio
-        ? -Random.Shared.Next(1, 1000)
-        : Random.Shared.Next(minDelayMs, maxDelayMs + 1);
+    if (Random.Shared.NextDouble() < pastRatio)
+    {
+        return TaskResult.Reschedule(TimeSpan.FromMilliseconds(-Random.Shared.Next(1, 1000)));
+    }
+
+    // With a fixed period the next run keeps the task's phase, skipping the runs that were missed.
+    if (minDelayMs == maxDelayMs && minDelayMs > 0)
+    {
+        var late = Math.Max(0, (long)(DateTimeOffset.UtcNow - task.ScheduledAt).TotalMilliseconds);
+        return TaskResult.Reschedule(task.ScheduledAt.AddMilliseconds((late / minDelayMs + 1) * minDelayMs));
+    }
+
+    var delayMs = Random.Shared.Next(minDelayMs, maxDelayMs + 1);
     return TaskResult.Reschedule(TimeSpan.FromMilliseconds(delayMs));
 }
 
@@ -109,6 +138,11 @@ async Task ReportAsync()
             Console.WriteLine(
                 $"received={total} rate={(total - lastReceived) / 5}/s accepted={Interlocked.Read(ref accepted)} rejected={Interlocked.Read(ref rejected)}");
             lastReceived = total;
+            var created = Interlocked.Read(ref seeded);
+            if (created < taskCount)
+            {
+                Console.WriteLine($"seeding {created}/{taskCount}");
+            }
         }
     }
     catch (OperationCanceledException)

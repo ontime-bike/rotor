@@ -18,7 +18,7 @@ Left for the owner to decide, to be addressed in later phases.
 
 ## Testing
 - Nothing has run against real Azure, only Azurite.
-- Maximum throughput is unmeasured, for one node or a cluster; load tests ran at a fixed 4,000 tasks/s.
+- Maximum throughput is unmeasured, for one node or a cluster; load tests ran at fixed rates of up to about 8,900 tasks/s (10 million tasks on one node).
 - A silent network cut between nodes, and the keepalive that should detect it, are untested.
 
 ## Features and operations

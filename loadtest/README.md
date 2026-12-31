@@ -24,6 +24,8 @@ Each client creates its own queue and `TASKS` tasks in it, and then reschedules 
 | `PROCESSING_MS` | 5 | Simulated processing time per task |
 | `RESCHEDULE_MIN_MS`, `RESCHEDULE_MAX_MS` | 1000, 9000 | How far ahead tasks are rescheduled |
 | `PAST_RATIO` | 0.02 | Share rescheduled up to 1 s in the past |
+| `INITIAL_SPREAD_MS` | `RESCHEDULE_MAX_MS` | Tasks are first scheduled at random within this time from now |
+| `SEED_CONCURRENCY` | `8` | Batches of 500 tasks enqueued at once while seeding, per client |
 | `ROTOR_STORAGE` | FileSystem | `FileSystem` or `Memory` |
 | `ROTOR_DURABILITY` | CommitWindow | `None`, `Immediate` or `CommitWindow` |
 | `ROTOR_CLIENT_TOKEN` | none | Bearer token clients must send |
@@ -31,6 +33,47 @@ Each client creates its own queue and `TASKS` tasks in it, and then reschedules 
 For example: `TASKS=50000 ROTOR_DURABILITY=Immediate docker compose -f loadtest/docker-compose.yml up -d`.
 
 Tasks rescheduled into the past count their distance to now as dispatch lag, so they show up in its high percentiles.
+
+## Ten million tasks
+
+`docker-compose.10m.yml` changes the single-node setup to this scenario:
+
+| Queue | Client | Tasks | Period | Executions/s |
+| --- | --- | --- | --- | --- |
+| `hourly` | `csharp-client` | 8,000,000 | 1 hour | ~2,222 |
+| `every-5m` | `java-client` | 2,000,000 | 5 minutes | ~6,667 |
+
+Stop the other setups first, as they use the same ports. To try it at 1% of the size:
+
+```sh
+HOURLY_TASKS=80000 EVERY_5M_TASKS=20000 \
+  docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml up -d --build
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml logs -f csharp-client java-client
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml down -v
+```
+
+Leave out `HOURLY_TASKS` and `EVERY_5M_TASKS` for the full size. The rate scales with the task counts.
+
+Each task is first scheduled at a random time within its period, so the load is even from the start. It then runs
+at a fixed period; runs missed while the server or client was away are skipped, not replayed. Seeding takes a
+while at full size, and the clients log `seeding <done>/<total>` until it ends.
+
+### Sizing
+
+Measured over 16 minutes at full size on one 8-core, 31 GB machine running the server, both clients, Prometheus
+and Grafana, with 256-byte payloads and the default `FileSystem` storage and `CommitWindow` durability:
+
+- Seeding finished in about a minute, and both queues then held their target rates on average.
+- The server used about 2 cores and 7 GiB of memory, rising to 12 GiB with the first snapshot. Give Docker at
+  least 16 GB.
+- `/data` peaked at 4 GB. Allow at least 10 GB of disk, more for larger payloads.
+- A restart of the server was ready again in under 30 seconds.
+
+A snapshot rewrites every task of a partition while that partition waits, so the scenario takes them every
+10 minutes or 500,000 operations (`SNAPSHOT_INTERVAL_SECONDS`, `SNAPSHOT_INTERVAL_OPS`) instead of every minute
+or 50,000. Longer intervals mean more log to replay after a restart. The rates dipped briefly around the first
+snapshot. The scenario keeps the default of 64 partitions, about 156,000 tasks each. The partition count was not
+tuned. The 10-million scenario has no cluster variant.
 
 ## Cluster behind a load balancer
 

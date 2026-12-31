@@ -1,0 +1,35 @@
+# Ten million tasks: 8M run every hour and 2M every 5 minutes. Use together with docker-compose.yml.
+name: rotor-loadtest-10m
+
+x-scenario: &scenario
+  PAST_RATIO: "0"
+  PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
+  SEED_CONCURRENCY: ${SEED_CONCURRENCY:-8}
+
+services:
+  rotor:
+    environment:
+      # Snapshots rewrite every task of a partition, so take them less often than by default.
+      Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-500000}
+      Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-600}
+    healthcheck:
+      # Recovering millions of tasks after a restart takes a while.
+      start_period: 10m
+
+  csharp-client:
+    environment:
+      <<: *scenario
+      QUEUE: hourly
+      TASKS: ${HOURLY_TASKS:-8000000}
+      RESCHEDULE_MIN_MS: "3600000"
+      RESCHEDULE_MAX_MS: "3600000"
+      INITIAL_SPREAD_MS: "3600000"
+
+  java-client:
+    environment:
+      <<: *scenario
+      QUEUE: every-5m
+      TASKS: ${EVERY_5M_TASKS:-2000000}
+      RESCHEDULE_MIN_MS: "300000"
+      RESCHEDULE_MAX_MS: "300000"
+      INITIAL_SPREAD_MS: "300000"
