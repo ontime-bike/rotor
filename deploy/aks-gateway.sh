@@ -33,6 +33,7 @@ fi
 cidrs=()
 for entry in ${ALLOWED//,/ }; do
     [[ $entry =~ ^([0-9]+\.){3}[0-9]+$ ]] && entry+=/32
+    [[ $entry == *:* && $entry != */* ]] && entry+=/128
     cidrs+=("$entry")
 done
 [ ${#cidrs[@]} -gt 0 ] || { echo "No allowed source: set ALLOWED." >&2; exit 1; }
