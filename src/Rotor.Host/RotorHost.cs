@@ -1,3 +1,7 @@
+using Azure.Core;
+using Azure.Identity;
+using Azure.Storage.Blobs;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -20,7 +24,9 @@ public static class RotorHost
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(TimeProvider.System);
         var storageSection = builder.Configuration.GetSection("Rotor:Storage");
-        builder.Services.AddSingleton(_ => CreateStorage(storageSection));
+        // Used only where a ServiceUri is configured.
+        builder.Services.TryAddSingleton<TokenCredential>(_ => new DefaultAzureCredential());
+        builder.Services.AddSingleton(services => CreateStorage(storageSection, services));
         var cluster = builder.Configuration.GetSection("Rotor:Cluster");
         var distributed = IsDistributed(cluster, storageSection, options);
         RotorSecurity.Configure(builder, distributed);
@@ -163,17 +169,45 @@ public static class RotorHost
             ? configured
             : $"{Environment.MachineName}-{Guid.NewGuid():N}";
         services.AddSingleton(new DistributedOptions { Node = new ClusterNode(nodeId, address), LeaseDuration = lease });
-        services.AddSingleton<IClusterStore>(_ => new AzureBlobClusterStore(
-            cluster["ConnectionString"] is { Length: > 0 } own ? own : ConnectionString(storage), Container(storage)));
+        services.AddSingleton<IClusterStore>(
+            p => new AzureBlobClusterStore(ClusterContainer(cluster, storage, p.GetRequiredService<TokenCredential>)));
         services.AddSingleton<DistributedCoordinator>();
         services.AddSingleton<IPartitionCoordinator>(p => p.GetRequiredService<DistributedCoordinator>());
         services.AddSingleton<IPartitionLocator>(p => p.GetRequiredService<DistributedCoordinator>());
     }
 
-    private static string ConnectionString(IConfigurationSection storage) =>
-        storage["ConnectionString"] is { } value && value.Contains('=')
-            ? value
-            : throw new InvalidOperationException("Rotor:Storage:ConnectionString must be an Azure Storage connection string.");
+    // A ServiceUri wins over the storage ConnectionString, which appsettings.json fills with a directory.
+    internal static BlobContainerClient StorageContainer(IConfigurationSection storage, Func<TokenCredential> credential)
+    {
+        if (storage["ServiceUri"] is { Length: > 0 })
+        {
+            return ContainerAt(storage, storage, credential);
+        }
+
+        return storage["ConnectionString"] is { } value && value.Contains('=')
+            ? new BlobContainerClient(value, Container(storage))
+            : throw new InvalidOperationException(
+                "Rotor:Storage needs a ServiceUri or an Azure Storage connection string in ConnectionString.");
+    }
+
+    internal static BlobContainerClient ClusterContainer(
+        IConfigurationSection cluster, IConfigurationSection storage, Func<TokenCredential> credential)
+    {
+        if (cluster["ConnectionString"] is { Length: > 0 } own)
+        {
+            return new BlobContainerClient(own, Container(storage));
+        }
+
+        return cluster["ServiceUri"] is { Length: > 0 }
+            ? ContainerAt(cluster, storage, credential)
+            : StorageContainer(storage, credential);
+    }
+
+    private static BlobContainerClient ContainerAt(
+        IConfigurationSection section, IConfigurationSection storage, Func<TokenCredential> credential) =>
+        Uri.TryCreate(section["ServiceUri"], UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            ? new BlobServiceClient(uri, credential()).GetBlobContainerClient(Container(storage))
+            : throw new InvalidOperationException($"{section.Path}:ServiceUri must be an https URL.");
 
     private static string Container(IConfigurationSection storage) => storage["Container"] ?? "rotor";
 
@@ -185,12 +219,13 @@ public static class RotorHost
         }
     }
 
-    private static Core.Storage.IRotorStorage CreateStorage(IConfigurationSection storage) =>
+    private static Core.Storage.IRotorStorage CreateStorage(IConfigurationSection storage, IServiceProvider services) =>
         (storage["Provider"] ?? "FileSystem").ToUpperInvariant() switch
         {
             "MEMORY" => new Storage.Memory.MemoryStorage(),
             "FILESYSTEM" => new Storage.FileSystem.FileSystemStorage(storage["ConnectionString"] ?? "./data/rotor"),
-            "AZUREBLOB" => new Storage.AzureBlob.AzureBlobStorage(ConnectionString(storage), Container(storage)),
+            "AZUREBLOB" => new Storage.AzureBlob.AzureBlobStorage(
+                StorageContainer(storage, services.GetRequiredService<TokenCredential>)),
             var other => throw new InvalidOperationException($"Rotor:Storage:Provider '{other}' is not supported.")
         };
 }

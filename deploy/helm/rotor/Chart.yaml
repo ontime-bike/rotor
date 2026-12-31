@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rotor
+description: Rotor task scheduler, as a cluster of nodes sharing blob storage.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

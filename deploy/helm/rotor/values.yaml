@@ -1,0 +1,81 @@
+image:
+  # Required, for example myregistry.azurecr.io/rotor
+  repository: ""
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Ignored when autoscaling is enabled.
+replicaCount: 3
+
+# Fixed once the storage container exists.
+partitionCount: 64
+# CommitWindow or Immediate
+durability: CommitWindow
+
+# Set one of serviceUri and existingSecret.
+storage:
+  # https://<account>.blob.core.windows.net, authenticated by the pod's identity.
+  serviceUri: ""
+  container: rotor
+  # A Secret whose connection-string key holds an Azure Storage connection string.
+  existingSecret: ""
+
+auth:
+  # A Secret with the keys client-token and cluster-token.
+  existingSecret: ""
+  # Otherwise the chart makes the Secret from these. Empty leaves that side unauthenticated.
+  clientToken: ""
+  clusterToken: ""
+
+# TLS on the public gRPC port: a Secret of type kubernetes.io/tls.
+tls:
+  existingSecret: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+serviceAccount:
+  create: true
+  # Defaults to the release's full name.
+  name: ""
+  # How a cloud identity is bound to the account, for example azure.workload.identity/client-id.
+  annotations: {}
+  labels: {}
+
+# AKS Workload Identity needs azure.workload.identity/use: "true" here.
+podLabels: {}
+podAnnotations: {}
+
+# Further settings, such as OTEL_EXPORTER_OTLP_ENDPOINT or Rotor__Storage__SnapshotIntervalOps.
+extraEnv: []
+
+resources:
+  requests:
+    cpu: "1"
+    memory: 2Gi
+  limits:
+    memory: 4Gi
+
+# How long a node may take to recover its partitions before it is restarted.
+startupTimeoutSeconds: 600
+terminationGracePeriodSeconds: 60
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Spreads the nodes over hosts where the cluster allows it.
+spreadAcrossHosts: true
