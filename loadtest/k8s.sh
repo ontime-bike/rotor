@@ -51,7 +51,7 @@ up)
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: $NAMESPACE
+  name: "$NAMESPACE"
   labels:
     rotor-loadtest/created: "true"
 EOF
