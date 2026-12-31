@@ -27,12 +27,12 @@ variable "kubernetes_version" {
 
 variable "node_count" {
   type    = number
-  default = 3
+  default = 2
 }
 
 variable "node_vm_size" {
   type    = string
-  default = "Standard_D4s_v5"
+  default = "Standard_D2s_v5"
 }
 
 variable "storage_replication" {

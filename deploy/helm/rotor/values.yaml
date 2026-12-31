@@ -55,10 +55,10 @@ extraEnv: []
 
 resources:
   requests:
-    cpu: "1"
-    memory: 2Gi
+    cpu: 250m
+    memory: 1Gi
   limits:
-    memory: 4Gi
+    memory: 3Gi
 
 # How long a node may take to recover its partitions before it is restarted.
 startupTimeoutSeconds: 600
