@@ -1,0 +1,33 @@
+{{- if .Values.queues }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "rotor-loadtest.fullname" . }}-seed
+  labels:
+    {{- include "rotor-loadtest.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 5
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: seed
+          image: {{ .Values.image.cli | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              {{- range .Values.queues }}
+              dotnet Rotor.Cli.dll seed --create-queue --queue {{ .name }} --tasks {{ include "rotor-loadtest.scaledTasks" (dict "tasks" .tasks "root" $) }} --spread {{ .period }} --payload-bytes {{ $.Values.load.PAYLOAD_BYTES }} --concurrency {{ $.Values.seedConcurrency }}
+              {{- end }}
+          env:
+            - name: ROTOR_ADDRESS
+              value: {{ .Values.rotor.address | quote }}
+            # Plain value: a pre-install hook runs before this chart's Secret exists.
+            - name: ROTOR_TOKEN
+              value: {{ .Values.rotor.token | quote }}
+{{- end }}

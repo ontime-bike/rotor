@@ -8,3 +8,12 @@ WARNING: the internal port 8082 accepts any caller that can reach a pod (auth.ex
 {{- if not .Values.tls.existingSecret }}
 Traffic is not encrypted; keep the service inside a private network or set tls.existingSecret.
 {{- end }}
+{{- if .Values.gateway.enabled }}
+Gateway ({{ .Values.gateway.className }}):
+  Grafana:    {{ if .Values.gateway.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.gateway.hostname | default "<gateway-address>" }}/
+  Prometheus: {{ if .Values.gateway.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.gateway.hostname | default "<gateway-address>" }}/prometheus
+  gRPC:       {{ if .Values.gateway.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.gateway.hostname | default "<gateway-address>" }}:{{ .Values.gateway.grpcPort }}
+{{- else if .Values.monitoring.enabled }}
+Grafana: kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "rotor.fullname" . }}-grafana 3000:3000
+Then open http://localhost:3000/d/rotor
+{{- end }}

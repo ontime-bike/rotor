@@ -14,6 +14,17 @@ partitionCount: 64
 # CommitWindow or Immediate
 durability: CommitWindow
 
+# An Azurite emulator as the storage, for trying the chart out without Azure. Not for production.
+azurite:
+  enabled: false
+  image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+  # Keeps blobs in memory instead of on disk. Everything is lost when the pod restarts, and in the local
+  # load test it was slower than disk (higher CPU, unbounded memory growth), so disk is the default.
+  inMemory: false
+  # Memory Azurite may use for blobs with inMemory, in MB.
+  extentMemoryLimitMB: 6144
+  resources: {}
+
 # Set one of serviceUri and existingSecret.
 storage:
   # https://<account>.blob.core.windows.net, authenticated by the pod's identity.
@@ -32,6 +43,26 @@ auth:
 # TLS on the public gRPC port: a Secret of type kubernetes.io/tls.
 tls:
   existingSecret: ""
+
+# Routes Grafana, Prometheus and Rotor's gRPC port through a Gateway API Gateway run by Envoy Gateway.
+gateway:
+  enabled: false
+  className: eg
+  # Empty matches any host. On AKS, <dnsLabel>.<location>.cloudapp.azure.com.
+  hostname: ""
+  # Azure DNS label for the Gateway's public IP.
+  azureDnsLabel: ""
+  httpPort: 80
+  # Rotor's gRPC listener (8443 on AKS, 8080 locally).
+  grpcPort: 8443
+  tls:
+    enabled: false
+    # Let's Encrypt through a cert-manager Issuer the chart creates in the namespace.
+    acme:
+      server: https://acme-v02.api.letsencrypt.org/directory
+      email: ""
+  # CIDRs that may reach Grafana, Prometheus and Rotor. Empty allows everyone.
+  allowedSourceRanges: []
 
 service:
   type: ClusterIP
@@ -52,6 +83,31 @@ podAnnotations: {}
 
 # Further settings, such as OTEL_EXPORTER_OTLP_ENDPOINT or Rotor__Storage__SnapshotIntervalOps.
 extraEnv: []
+
+# Prometheus (receiving the nodes' metrics over OTLP) and Grafana with Rotor's dashboard, for trying the chart out.
+# Neither keeps data across restarts.
+monitoring:
+  enabled: false
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+  grafana:
+    image: grafana/grafana:13.4.1
+    # LoadBalancer exposes it on localhost on Docker Desktop.
+    serviceType: ClusterIP
+    # Anonymous Viewer access. When false, log in as "admin" with the password in the <release>-grafana Secret.
+    anonymous: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
 
 resources:
   requests:

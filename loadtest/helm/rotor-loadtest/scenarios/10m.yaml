@@ -1,0 +1,14 @@
+# The 10 million task scenario of loadtest/scenarios/10m.sh.
+queues:
+  - {name: hourly-8m, tasks: 8000000, period: 1h, consumer: csharp}
+  - {name: hourly-20k, tasks: 20000, period: 1h, consumer: csharp}
+  - {name: every-5m-01, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-02, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-03, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-04, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-05, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-06, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-07, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-08, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-09, tasks: 200000, period: 5m, consumer: java}
+  - {name: every-5m-10, tasks: 200000, period: 5m, consumer: java}

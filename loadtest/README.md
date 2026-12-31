@@ -1,6 +1,28 @@
 # Load test
 
-Runs Rotor with a C# and a Java consumer, Prometheus (receiving Rotor's metrics over OTLP) and Grafana.
+On local Kubernetes (Docker Desktop), `k8s.sh` installs the chart with an Azurite emulator as storage,
+Prometheus (receiving the nodes' metrics over OTLP), Grafana and the consumers:
+
+```sh
+loadtest/k8s.sh up           # default scenario: each client seeds its own queue
+loadtest/k8s.sh up 10m       # the ten-million-task scenario
+loadtest/k8s.sh up mixed     # the mixed-queues scenario
+loadtest/k8s.sh down
+```
+
+- Dashboard: http://localhost/d/rotor, Prometheus http://localhost/prometheus, gRPC localhost:8080 — all through an
+  Envoy Gateway (plaintext locally, no allow-list)
+- `SCALE` shrinks a scenario's task counts, `TASKS` the default scenario's, `CONTEXT` and `NAMESPACE` the cluster
+- Azurite stores blobs on disk in an emptyDir (`AZURITE_IN_MEMORY=true` keeps them in memory instead — slower
+  here, and all tasks are lost when its pod restarts). To switch scenarios, `down` first — queued tasks
+  survive in Azurite until then.
+
+To run the clients against a Helm deployment on AKS instead, see the [load test
+section](../deploy/README.md#load-test) of the deployment README.
+
+## Docker Compose
+
+The older Compose setup runs Rotor with a C# and a Java consumer, Prometheus and Grafana:
 
 ```sh
 docker compose -f loadtest/docker-compose.yml up -d --build

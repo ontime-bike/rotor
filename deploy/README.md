@@ -36,6 +36,12 @@ namespace=$(terraform -chdir=$tf output -raw kubernetes_namespace)
 tag=$(git rev-parse --short HEAD)
 
 az acr build --registry "$acr" --image "rotor:$tag" --file loadtest/Dockerfile.rotor .
+
+# Or, where ACR Tasks are not allowed on the subscription (TasksOperationsNotAllowed), build locally:
+az acr login --name "$acr"
+docker build -t "$acr.azurecr.io/rotor:$tag" -f loadtest/Dockerfile.rotor .
+docker push "$acr.azurecr.io/rotor:$tag"
+
 az aks get-credentials --resource-group "$(terraform -chdir=$tf output -raw resource_group)" \
   --name "$(terraform -chdir=$tf output -raw aks_name)"
 
@@ -63,6 +69,73 @@ dotnet run --project src/Rotor.Cli -c Release -- create-queue --queue jobs
 
 `terraform destroy` removes everything, including the stored tasks.
 
+### Gateway (HTTPS, Grafana, Prometheus)
+
+`deploy/aks-gateway.sh` installs Envoy Gateway and cert-manager and enables the chart's `gateway` block: a Gateway
+on an Azure load balancer named `<dnsLabel>.<location>.cloudapp.azure.com` (DNS label annotation), a Let's Encrypt
+certificate (staging by default; production with `ACME_SERVER=https://acme-v02.api.letsencrypt.org/directory`),
+and a `SecurityPolicy` allow-listing `ALLOWED` CIDRs (your IP) for Grafana, Prometheus and Rotor — port 80 stays open
+for ACME and only redirects to HTTPS. Grafana then requires the admin login
+(`monitoring.grafana.anonymous=false`), password from `kubectl -n rotor get secret rotor-grafana
+-o jsonpath='{.data.admin-password}'`.
+
+```sh
+deploy/aks-gateway.sh            # env: KUBE_CONTEXT, ALLOWED, EMAIL, ACME_SERVER
+```
+
+Afterwards: Grafana `https://<host>/` (login), Prometheus `https://<host>/prometheus`, rotor's gRPC endpoint
+`https://<host>:8443`. Envoy terminates TLS and forwards plaintext inside the cluster (the deployment sets
+`Kestrel__AllowAlternateSchemes`, which the forwarded `https` scheme needs on a cleartext endpoint).
+
+### Load test
+
+`monitoring.enabled` adds Prometheus (receiving the nodes' metrics over OTLP) and Grafana with Rotor's dashboard.
+Neither keeps data across restarts.
+
+```sh
+helm upgrade rotor deploy/helm/rotor -n "$namespace" --reset-then-reuse-values --set monitoring.enabled=true
+kubectl -n "$namespace" rollout status deployment/rotor
+```
+
+With the Gateway up, run the consumers on any cluster — `loadtest/k8s.sh` puts them on Docker Desktop's:
+
+```sh
+TARGET=aks loadtest/k8s.sh up          # reads the token from secret rotor-auth on the AKS cluster
+TARGET=aks loadtest/k8s.sh down        # stops the consumers; seeded queues stay until deleted
+```
+
+or fall back to a port-forward (`kubectl -n "$namespace" port-forward service/rotor 8080:8080`, address
+`http://localhost:8080`). The port-forward connects every consumer to one pod — the other nodes forward its tasks
+to it — and the tunnel limits throughput.
+
+#### Mixed queues
+
+The `mixed` scenario seeds queues of different sizes and frequencies, like the 10 million scenario but sized for
+the default two-node pool — CPU is the constraint there (~4,100/s saturated a node), so it targets about
+1,600 executions/s:
+
+| Queues | Tasks each | Period | Consumer | Executions/s |
+| --- | --- | --- | --- | --- |
+| `hourly-1m` | 1,000,000 | 1 hour | `csharp-client` | ~278 |
+| `hourly-10k` | 10,000 | 1 hour | `csharp-client` | ~3 |
+| `every-5m-01` to `every-5m-10` | 40,000 | 5 minutes | `java-client` | ~1,333 in total |
+
+```sh
+TARGET=aks loadtest/k8s.sh up mixed
+kubectl logs -f deploy/rotor-loadtest-csharp-client -n rotor --context docker-desktop
+TARGET=aks loadtest/k8s.sh down        # then rotor-cli delete-queue to remove the seeded queues
+```
+
+`SCALE` shrinks the task counts (and the rate) below the full 1.4 million — delete the queues first, since seeding
+only adds tasks. With millions of tasks, take snapshots less often than by default (`k8s.sh` does it for `10m`
+and `mixed`):
+
+```sh
+helm upgrade rotor deploy/helm/rotor -n rotor --reset-then-reuse-values \
+  --set 'extraEnv[0].name=Rotor__Storage__SnapshotIntervalOps' --set-string 'extraEnv[0].value=500000' \
+  --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string 'extraEnv[1].value=600'
+```
+
 ## The chart elsewhere
 
 Rotor's clusters keep their state in Azure Blob Storage, so that is needed wherever the chart runs. Outside AKS, either
@@ -85,4 +158,10 @@ helm install rotor deploy/helm/rotor --set image.repository=... --set storage.ex
 - **Partitions:** `partitionCount` cannot change once the container holds data.
 - **Health:** a node with a faulted partition stops being ready but is not restarted; delete its pod.
 - **Autoscaling:** `autoscaling.enabled` scales on CPU. Every change in the number of nodes moves partitions.
-- **Metrics:** set `OTEL_EXPORTER_OTLP_ENDPOINT` through `extraEnv`. No collector or dashboard is deployed.
+- **Metrics:** set `OTEL_EXPORTER_OTLP_ENDPOINT` through `extraEnv`, or `monitoring.enabled` for an in-cluster
+  Prometheus and Grafana (see [Load test](#load-test)). `monitoring.grafana.serviceType=LoadBalancer` exposes
+  Grafana without a port-forward where the cluster provisions load balancers (Docker Desktop binds it to
+  localhost).
+- **Storage emulator:** `azurite.enabled` runs an Azurite as the storage instead of Azure, for trying the chart
+  out. `azurite.inMemory` keeps blobs in memory — all tasks are lost when its pod restarts. Not for
+  production.

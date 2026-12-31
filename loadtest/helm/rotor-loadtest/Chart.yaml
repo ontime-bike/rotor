@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rotor-loadtest
+description: Load-test clients (and an optional seed Job) for a Rotor release
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,219 @@
+{{- if .Values.gateway.enabled }}
+{{- $full := include "rotor.fullname" . -}}
+{{- $g := .Values.gateway -}}
+{{- $webParent := ternary "https" "http" $g.tls.enabled -}}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 1
+        container:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      envoyService:
+        # Keeps the client IP for the allow-list; harmless without one.
+        externalTrafficPolicy: Local
+        {{- if $g.azureDnsLabel }}
+        annotations:
+          service.beta.kubernetes.io/azure-dns-label-name: {{ $g.azureDnsLabel | quote }}
+        {{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+  {{- if $g.tls.enabled }}
+  annotations:
+    cert-manager.io/issuer: {{ $full }}-acme
+  {{- end }}
+spec:
+  gatewayClassName: {{ $g.className }}
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: {{ $full }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: {{ $g.httpPort }}
+      {{- with $g.hostname }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- if $g.tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ required "gateway.hostname is required with gateway.tls" $g.hostname | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: {{ $full }}-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+    - name: grpc
+      protocol: {{ ternary "HTTPS" "HTTP" $g.tls.enabled }}
+      port: {{ $g.grpcPort }}
+      {{- with $g.hostname }}
+      hostname: {{ . | quote }}
+      {{- end }}
+      {{- if $g.tls.enabled }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: {{ $full }}-tls
+      {{- end }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+{{- if $g.tls.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $full }}-acme
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  acme:
+    server: {{ $g.tls.acme.server | quote }}
+    {{- with $g.tls.acme.email }}
+    email: {{ . | quote }}
+    {{- end }}
+    privateKeySecretRef:
+      name: {{ $full }}-acme-account
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - name: {{ $full }}
+                namespace: {{ $.Release.Namespace }}
+                sectionName: http
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $full }}-redirect
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $full }}
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+{{- end }}
+---
+{{- if .Values.monitoring.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $full }}-grafana
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $full }}
+      sectionName: {{ $webParent }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $full }}-grafana
+          port: 3000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $full }}-prometheus
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $full }}
+      sectionName: {{ $webParent }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /prometheus
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ $full }}-prometheus
+          port: 9090
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: {{ $full }}-grpc
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $full }}
+      sectionName: grpc
+  rules:
+    - backendRefs:
+        - name: {{ $full }}
+          port: {{ .Values.service.port }}
+---
+{{- if $g.allowedSourceRanges }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: {{ $full }}-allowlist
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    {{- if .Values.monitoring.enabled }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $full }}-grafana
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $full }}-prometheus
+    {{- end }}
+    - group: gateway.networking.k8s.io
+      kind: GRPCRoute
+      name: {{ $full }}-grpc
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allowlisted
+        action: Allow
+        principal:
+          clientCIDRs:
+            {{- toYaml $g.allowedSourceRanges | nindent 12 }}
+{{- end }}
+{{- end }}

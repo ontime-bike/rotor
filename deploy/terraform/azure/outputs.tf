@@ -35,3 +35,13 @@ output "helm_values" {
     }
   })
 }
+
+output "gateway_dns_label" {
+  description = "Azure DNS label for the Gateway's public IP."
+  value       = azurerm_container_registry.rotor.name
+}
+
+output "gateway_hostname" {
+  description = "Hostname the Gateway gets from the DNS label."
+  value       = "${azurerm_container_registry.rotor.name}.${var.location}.cloudapp.azure.com"
+}

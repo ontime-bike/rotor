@@ -1,0 +1,14 @@
+# The mixed scenario of loadtest/scenarios/aks-mixed.sh.
+queues:
+  - {name: hourly-1m, tasks: 1000000, period: 1h, consumer: csharp}
+  - {name: hourly-10k, tasks: 10000, period: 1h, consumer: csharp}
+  - {name: every-5m-01, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-02, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-03, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-04, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-05, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-06, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-07, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-08, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-09, tasks: 40000, period: 5m, consumer: java}
+  - {name: every-5m-10, tasks: 40000, period: 5m, consumer: java}

@@ -1,0 +1,82 @@
+{{- if .Values.azurite.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rotor.fullname" . }}-azurite
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "rotor.monitoringSelectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: azurite
+  template:
+    metadata:
+      labels:
+        {{- include "rotor.monitoringSelectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: azurite
+    spec:
+      containers:
+        - name: azurite
+          image: {{ .Values.azurite.image | quote }}
+          args:
+            - azurite-blob
+            - --blobHost
+            - "0.0.0.0"
+            - --skipApiVersionCheck
+            - --disableProductStyleUrl
+            - --silent
+            {{- if .Values.azurite.inMemory }}
+            - --inMemoryPersistence
+            - --extentMemoryLimit
+            - {{ .Values.azurite.extentMemoryLimitMB | quote }}
+            {{- else }}
+            - --location
+            - /data
+            {{- end }}
+          env:
+            - name: AZURITE_ACCOUNTS
+              value: rotor:cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=
+          ports:
+            - name: blob
+              containerPort: 10000
+          readinessProbe:
+            tcpSocket:
+              port: blob
+            periodSeconds: 5
+          {{- with .Values.azurite.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if not .Values.azurite.inMemory }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- end }}
+      {{- if not .Values.azurite.inMemory }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rotor.fullname" . }}-azurite
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+spec:
+  type: ClusterIP
+  ports:
+    - name: blob
+      port: 10000
+      targetPort: blob
+  selector:
+    {{- include "rotor.monitoringSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: azurite
+{{- end }}
