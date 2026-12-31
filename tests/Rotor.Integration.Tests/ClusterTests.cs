@@ -207,6 +207,24 @@ public sealed class ClusterTests
         Assert.Equal(Enumerable.Repeat(true, ids.Length), (await response).Created);
     }
 
+    [Theory]
+    [InlineData(null, "http", 8082)]
+    [InlineData("http://0.0.0.0:9000", "http", 9000)]
+    [InlineData("https://*:9443", "https", 9443)]
+    public async Task AdvertisedAddressDefaultsToTheMachineNameAndInternalPort(string? url, string scheme, int port)
+    {
+        await using var app = Rotor.Host.RotorHost.Build(
+        [
+            "--Rotor:Cluster:Mode=Distributed",
+            "--Rotor:Storage:Provider=AzureBlob",
+            .. url is null ? Array.Empty<string>() : [$"--Kestrel:Endpoints:Internal:Url={url}"]
+        ]);
+
+        Assert.Equal(
+            $"{scheme}://{Environment.MachineName}:{port}",
+            app.Services.GetRequiredService<DistributedOptions>().Node.Address);
+    }
+
     [AzuriteFact]
     public async Task HostsShareAzureBlobStorageAndHandOver()
     {

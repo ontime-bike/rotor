@@ -52,12 +52,7 @@ static_resources:
         cluster_name: rotor
         endpoints:
           - lb_endpoints:
+              # Resolves to every replica.
               - endpoint:
-                  address: { socket_address: { address: rotor-1, port_value: 8080 } }
-                  health_check_config: { port_value: 8081 }
-              - endpoint:
-                  address: { socket_address: { address: rotor-2, port_value: 8080 } }
-                  health_check_config: { port_value: 8081 }
-              - endpoint:
-                  address: { socket_address: { address: rotor-3, port_value: 8080 } }
+                  address: { socket_address: { address: rotor, port_value: 8080 } }
                   health_check_config: { port_value: 8081 }

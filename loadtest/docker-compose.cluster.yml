@@ -1,4 +1,4 @@
-# Three Rotor nodes sharing Azurite, behind an HTTP/2 load balancer that is the clients' only way in.
+# Rotor replicas (three by default) sharing Azurite, behind an HTTP/2 load balancer that is the clients' only way in.
 name: rotor-loadtest-cluster
 
 x-load: &load
@@ -24,22 +24,6 @@ x-rotor-env: &rotor-env
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   OTEL_METRIC_EXPORT_INTERVAL: "5000"
 
-x-rotor: &rotor
-  image: rotor-loadtest-cluster-node
-  build:
-    context: ..
-    dockerfile: loadtest/Dockerfile.rotor
-  healthcheck:
-    test: ["CMD", "curl", "-fsS", "http://localhost:8081/health/ready"]
-    interval: 2s
-    timeout: 2s
-    retries: 30
-  depends_on:
-    azurite:
-      condition: service_started
-    prometheus:
-      condition: service_started
-
 services:
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite
@@ -49,29 +33,26 @@ services:
     volumes:
       - azurite-data:/data
 
-  rotor-1:
-    <<: *rotor
-    environment:
-      <<: *rotor-env
-      Rotor__Cluster__NodeId: rotor-1
-      Rotor__Cluster__AdvertisedAddress: http://rotor-1:8082
-      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-1
-
-  rotor-2:
-    <<: *rotor
-    environment:
-      <<: *rotor-env
-      Rotor__Cluster__NodeId: rotor-2
-      Rotor__Cluster__AdvertisedAddress: http://rotor-2:8082
-      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-2
-
-  rotor-3:
-    <<: *rotor
-    environment:
-      <<: *rotor-env
-      Rotor__Cluster__NodeId: rotor-3
-      Rotor__Cluster__AdvertisedAddress: http://rotor-3:8082
-      OTEL_RESOURCE_ATTRIBUTES: rotor.node=rotor-3
+  # Replicas advertise their host names, which Docker resolves, and label their metrics with them.
+  rotor:
+    image: rotor-loadtest-cluster-node
+    build:
+      context: ..
+      dockerfile: loadtest/Dockerfile.rotor
+    entrypoint: ["sh", "-c", "OTEL_RESOURCE_ATTRIBUTES=rotor.node=$$(hostname) exec dotnet Rotor.Host.dll"]
+    deploy:
+      replicas: ${ROTOR_REPLICAS:-3}
+    environment: *rotor-env
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    depends_on:
+      azurite:
+        condition: service_started
+      prometheus:
+        condition: service_started
 
   envoy:
     image: envoyproxy/envoy:v1.36-latest
@@ -81,11 +62,7 @@ services:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:9901:9901"
     depends_on:
-      rotor-1:
-        condition: service_healthy
-      rotor-2:
-        condition: service_healthy
-      rotor-3:
+      rotor:
         condition: service_healthy
 
   csharp-client:
