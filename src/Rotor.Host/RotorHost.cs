@@ -23,18 +23,15 @@ public static class RotorHost
         builder.Services.AddSingleton(_ => CreateStorage(storageSection));
         var cluster = builder.Configuration.GetSection("Rotor:Cluster");
         var distributed = IsDistributed(cluster, storageSection, options);
-        if (distributed)
-        {
-            AddDistributed(builder.Services, cluster, storageSection);
-        }
-        else
+        RotorSecurity.Configure(builder, distributed);
+        if (!distributed)
         {
             builder.Services.AddSingleton<IPartitionCoordinator, SingleNodeCoordinator>();
         }
-
-        RotorSecurity.Configure(builder, distributed);
-        if (distributed)
+        else
         {
+            AddDistributed(builder.Services, cluster, storageSection);
+
             // Frees the room held for a node that vanished without closing its connection.
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
@@ -155,13 +152,7 @@ public static class RotorHost
     private static void AddDistributed(
         IServiceCollection services, IConfigurationSection cluster, IConfigurationSection storage)
     {
-        var address = cluster["AdvertisedAddress"];
-        if (string.IsNullOrEmpty(address))
-        {
-            throw new InvalidOperationException(
-                "Rotor:Cluster:AdvertisedAddress must give the gRPC URL other nodes reach this one at.");
-        }
-
+        var address = cluster["AdvertisedAddress"]!;
         var lease = TimeSpan.FromSeconds(cluster.GetValue("LeaseDurationSeconds", 15));
         if (lease < TimeSpan.FromSeconds(15) || lease > TimeSpan.FromSeconds(60))
         {

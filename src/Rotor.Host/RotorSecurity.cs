@@ -25,6 +25,7 @@ internal static class RotorSecurity
         {
             configuration[$"Kestrel:Endpoints:{InternalEndpoint}:Url"] ??= "http://0.0.0.0:8082";
             configuration[$"Kestrel:Endpoints:{InternalEndpoint}:Protocols"] ??= "Http2";
+            AdvertiseMachineName(configuration);
             nodeCa = ConfigureCluster(builder);
         }
 
@@ -70,6 +71,21 @@ internal static class RotorSecurity
 
     public static bool AuthenticatesNodes(IConfiguration configuration) =>
         ClusterToken(configuration) is not null || RequiresNodeCertificate(configuration);
+
+    private static void AdvertiseMachineName(IConfiguration configuration)
+    {
+        if (!string.IsNullOrEmpty(configuration["Rotor:Cluster:AdvertisedAddress"]))
+        {
+            return;
+        }
+
+        var url = configuration[$"Kestrel:Endpoints:{InternalEndpoint}:Url"]!;
+        var internalAddress = BindingAddress.Parse(url);
+        configuration["Rotor:Cluster:AdvertisedAddress"] = internalAddress.Port > 0
+            ? $"{internalAddress.Scheme}://{Environment.MachineName}:{internalAddress.Port}"
+            : throw new InvalidOperationException(
+                $"Rotor:Cluster:AdvertisedAddress must be set, as '{url}' has no fixed port.");
+    }
 
     private static X509ChainPolicy? ConfigureCluster(WebApplicationBuilder builder)
     {

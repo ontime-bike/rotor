@@ -156,7 +156,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
-- Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port.
+- Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port. When omitted, it is the machine name with the internal listener's scheme and port, which only suits networks where nodes resolve each other by host name.
 - **Consumers connect to any node** on the public port, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room for a queue on its own node's consumers of it first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
   - Consumers on the owner's node are preferred, so competing consumers on different nodes are not loaded evenly until the nearer ones are full. A new node is asked within a lease renewal interval.
   - If a relay breaks, or a consumer's node leaves, the tasks on the way are redelivered when their leases expire. Lease expiry is an absolute time, so node clocks must be synchronized.
@@ -219,7 +219,7 @@ Rotor.sln
     "Cluster": {
       "Mode": "SingleNode", // "SingleNode" | "Distributed"
       // Distributed only:
-      "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use
+      "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use; machine name and internal port when omitted
       "NodeId": "", // generated when empty
       "LeaseDurationSeconds": 15, // 15 to 60
       "ConnectionString": "" // leases and node registry; defaults to Storage:ConnectionString

@@ -1,4 +1,4 @@
-# Consumers of the 10 million task scenario on three nodes. Use together with docker-compose.cluster.yml, and add
+# Consumers of the 10 million task scenario on the cluster. Use together with docker-compose.cluster.yml, and add
 # the tasks with CLUSTER=1 scenarios/10m.sh.
 name: rotor-loadtest-cluster-10m
 
@@ -7,16 +7,12 @@ x-snapshots: &snapshots
   Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-500000}
   Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-600}
 
-# Recovering millions of tasks after a restart takes a while.
-x-node: &node
-  environment: *snapshots
-  healthcheck:
-    start_period: 10m
-
 services:
-  rotor-1: *node
-  rotor-2: *node
-  rotor-3: *node
+  rotor:
+    environment: *snapshots
+    # Recovering millions of tasks after a restart takes a while.
+    healthcheck:
+      start_period: 10m
 
   csharp-client:
     environment:

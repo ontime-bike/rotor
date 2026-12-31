@@ -64,7 +64,7 @@ skipped, not replayed. `PREFETCH` applies to each queue; the Java consumer's is 
 
 ## Ten million tasks on the cluster
 
-`docker-compose.cluster.10m.yml` sets up the same consumers on the [three-node cluster](#cluster-behind-a-load-balancer),
+`docker-compose.cluster.10m.yml` sets up the same consumers on the [cluster](#cluster-behind-a-load-balancer),
 and `CLUSTER=1` makes the script add the tasks through Envoy. Stop the other setups first.
 
 ```sh
@@ -79,7 +79,7 @@ Leave out `SCALE` for the full size. The nodes and clients use the token `loadte
 `rotor-loadtest-cluster-10m_default`, the address `http://envoy:8080` and that token (`ROTOR_TOKEN`).
 
 The cluster scenario has only been run at 1%. The [sizing](#sizing) figures are for one node: a full run here also
-runs three nodes, Azurite and Envoy on the same machine, so expect it to need more.
+runs the nodes, Azurite and Envoy on the same machine, so expect it to need more.
 
 ## Command-line tool
 
@@ -118,14 +118,25 @@ tuned.
 
 ## Cluster behind a load balancer
 
-`docker-compose.cluster.yml` runs three Rotor nodes in `Distributed` mode on shared Azurite storage, with Envoy in
-front. Both clients connect only through Envoy. It uses the same host ports as the single-node setup, so stop that first.
+`docker-compose.cluster.yml` runs replicas of one `rotor` service in `Distributed` mode on shared Azurite storage, three
+by default, with Envoy in front. Both clients connect only through Envoy. It uses the same host ports as the single-node setup, so stop that first.
 
 ```sh
 docker compose -f loadtest/docker-compose.cluster.yml up -d --build
 docker compose -f loadtest/docker-compose.cluster.yml logs -f csharp-client java-client
 docker compose -f loadtest/docker-compose.cluster.yml down -v
 ```
+
+Set `ROTOR_REPLICAS` for another number of nodes, or change it on a running cluster. Add the 10 million overlay's `-f`
+to these commands if it is in use.
+
+```sh
+ROTOR_REPLICAS=5 docker compose -f loadtest/docker-compose.cluster.yml up -d --build
+docker compose -f loadtest/docker-compose.cluster.yml up -d --no-recreate --scale rotor=5
+```
+
+A later `up` without `--scale` goes back to `ROTOR_REPLICAS`. Partitions are rebalanced over the new nodes, but
+consumers stay on the node they are connected to until their stream ends.
 
 - gRPC through Envoy: `localhost:8080`; Envoy admin and node health: http://localhost:9901/clusters
 - Dashboard and Prometheus as above
@@ -134,16 +145,20 @@ The client variables above and `ROTOR_DURABILITY` (`Immediate` or `CommitWindow`
 Clients and nodes authenticate with the made-up tokens `ROTOR_CLIENT_TOKEN` and `ROTOR_CLUSTER_TOKEN`. Nodes reach each
 other on port 8082, which is not published. Neither setup uses TLS.
 
-Envoy balances streams, not load: each client holds one `Consume` stream, so at least one node has no consumer and its
+Envoy balances streams, not load: each client holds one `Consume` stream, so with more nodes than clients some have no consumer and their
 tasks are forwarded to another. The dashboard's "Dispatched by owner node" and "Sent to consumers by node" panels show
 this.
 
-To try a failover, kill a node and bring it back:
+To try a failover, kill a replica and bring it back. Compose cannot kill a single replica, so use its container name,
+as listed by `ps`; with the 10 million overlay it starts with `rotor-loadtest-cluster-10m-`.
 
 ```sh
-docker compose -f loadtest/docker-compose.cluster.yml kill rotor-3
-docker compose -f loadtest/docker-compose.cluster.yml start rotor-3
+docker compose -f loadtest/docker-compose.cluster.yml ps rotor
+docker kill rotor-loadtest-cluster-rotor-3
+docker start rotor-loadtest-cluster-rotor-3
 ```
+
+The dashboard labels each node with its container's host name, the short container ID.
 
 Its partitions move to the other nodes, and consumers connected to it reconnect. While partitions move, some
 acknowledgments can be rejected; those tasks are redelivered when their leases expire. Envoy does not expose the
