@@ -118,7 +118,6 @@ data:
   rotor.json: |
     {{- .Files.Get "dashboards/rotor.json" | nindent 4 }}
 ---
-{{- if not .Values.monitoring.grafana.anonymous }}
 {{- $grafanaSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-grafana" (include "rotor.fullname" .)) }}
 apiVersion: v1
 kind: Secret
@@ -130,7 +129,6 @@ type: Opaque
 data:
   admin-password: {{ if $grafanaSecret }}{{ index $grafanaSecret.data "admin-password" }}{{ else }}{{ randAlphaNum 32 | b64enc }}{{ end }}
 ---
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -166,13 +164,12 @@ spec:
             {{- if .Values.monitoring.grafana.anonymous }}
             - name: GF_AUTH_ANONYMOUS_ORG_ROLE
               value: Viewer
-            {{- else }}
+            {{- end }}
             - name: GF_SECURITY_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ include "rotor.fullname" . }}-grafana
                   key: admin-password
-            {{- end }}
             - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
               value: /etc/grafana/dashboards/rotor.json
             - name: GF_PLUGINS_PREINSTALL_DISABLED

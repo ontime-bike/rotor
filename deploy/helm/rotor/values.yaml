@@ -100,7 +100,7 @@ monitoring:
     image: grafana/grafana:13.4.1
     # LoadBalancer exposes it on localhost on Docker Desktop.
     serviceType: ClusterIP
-    # Anonymous Viewer access. When false, log in as "admin" with the password in the <release>-grafana Secret.
+    # Anonymous Viewer access. "admin" logs in with the password in the <release>-grafana Secret.
     anonymous: true
     resources:
       requests:

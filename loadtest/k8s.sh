@@ -5,8 +5,8 @@
 #   loadtest/k8s.sh up [default|10m|mixed]
 #   loadtest/k8s.sh down
 #
-# 'up' seeds the queues (for 10m and mixed) and starts the consumers; 'down' removes both Helm releases and
-# the namespace. To switch scenarios, run 'down' first: queues survive in Azurite until then. Azurite stores
+# 'up' seeds the queues (for 10m and mixed) and starts the consumers; 'down' removes both Helm releases, any
+# seed Job, and the namespace if 'up' created it. To switch scenarios, run 'down' first: queues survive in Azurite until then. Azurite stores
 # blobs on disk (AZURITE_IN_MEMORY=true keeps them in memory and loses them on restart — slower in the local
 # test). CONTEXT (docker-desktop), NAMESPACE (rotor), SCALE and TASKS override the defaults.
 #
@@ -45,6 +45,17 @@ up)
     csharp=$(build rotor-loadtest-csharp loadtest/Dockerfile.csharp-client)
     java=$(build rotor-loadtest-java loadtest/Dockerfile.java-client)
     cli=$(build rotor-cli loadtest/Dockerfile.cli)
+    # The label lets 'down' tell a namespace made here from one that was already there.
+    if ! kc get namespace "$NAMESPACE" >/dev/null 2>&1; then
+        kc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "$NAMESPACE"
+  labels:
+    rotor-loadtest/created: "true"
+EOF
+    fi
 
     if [ "${TARGET:-local}" = aks ]; then
         AKS_CONTEXT=${AKS_CONTEXT:-rotor-aks}
@@ -102,11 +113,16 @@ EOF
     ;;
 down)
     hm uninstall rotor-loadtest -n "$NAMESPACE" --ignore-not-found || true
+    # Helm leaves hook resources behind, and an interrupted seed Job would keep adding tasks.
+    kc delete job,secret -n "$NAMESPACE" -l app.kubernetes.io/instance=rotor-loadtest --ignore-not-found
     if [ "${TARGET:-local}" = aks ]; then
         echo "The local consumers are gone; seeded queues stay in Azure Storage (rotor-cli delete-queue removes them)."
     else
         hm uninstall rotor -n "$NAMESPACE" --ignore-not-found
-        kc delete namespace "$NAMESPACE" --ignore-not-found
+        created=$(kc get namespace -l rotor-loadtest/created=true --field-selector "metadata.name=$NAMESPACE" -o name)
+        if [ -n "$created" ]; then
+            kc delete namespace "$NAMESPACE"
+        fi
     fi
     ;;
 *)
