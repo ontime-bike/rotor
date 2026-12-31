@@ -31,6 +31,7 @@ internal static class RotorSecurity
 
         builder.WebHost.ConfigureKestrel((context, kestrel) =>
         {
+            kestrel.AllowAlternateSchemes = context.Configuration.GetValue("Kestrel:AllowAlternateSchemes", kestrel.AllowAlternateSchemes);
             var loader = kestrel.Configure(context.Configuration.GetSection("Kestrel"))
                 .Endpoint(PublicEndpoint, endpoint => RequireCertificate(endpoint.HttpsOptions, clientCa));
             if (distributed)

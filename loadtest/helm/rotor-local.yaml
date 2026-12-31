@@ -1,0 +1,16 @@
+# Values for the local Kubernetes load test; loadtest/k8s.sh installs the chart with these.
+image:
+  repository: rotor
+  pullPolicy: IfNotPresent
+azurite:
+  enabled: true
+monitoring:
+  enabled: true
+gateway:
+  enabled: true
+  # Docker Desktop forwards the Gateway's LoadBalancer ports to localhost.
+  grpcPort: 8080
+auth:
+  clientToken: loadtest-client-token
+  clusterToken: loadtest-cluster-token
+# Chart defaults (3Gi limit) fit the ~20 GB Docker Desktop node together with Azurite's 6 GB extent limit.

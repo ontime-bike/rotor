@@ -80,9 +80,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.storage.existingSecret }}
                   key: connection-string
+            {{- else if .Values.azurite.enabled }}
+            - name: Rotor__Storage__ConnectionString
+              value: DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=;BlobEndpoint=http://{{ include "rotor.fullname" . }}-azurite:10000/rotor;
             {{- else }}
             - name: Rotor__Storage__ServiceUri
-              value: {{ required "Set storage.serviceUri or storage.existingSecret" .Values.storage.serviceUri | quote }}
+              value: {{ required "Set storage.serviceUri, storage.existingSecret or azurite.enabled" .Values.storage.serviceUri | quote }}
             {{- end }}
             {{- if or .Values.auth.existingSecret .Values.auth.clientToken }}
             - name: Rotor__Security__Client__Token
@@ -98,6 +101,11 @@ spec:
                   name: {{ include "rotor.authSecretName" . }}
                   key: cluster-token
             {{- end }}
+            {{- if .Values.gateway.enabled }}
+            # A terminating Gateway forwards the client's scheme, so cleartext gRPC sees :scheme https.
+            - name: Kestrel__AllowAlternateSchemes
+              value: "true"
+            {{- end }}
             {{- if .Values.tls.existingSecret }}
             - name: Kestrel__Endpoints__Grpc__Url
               value: https://0.0.0.0:8080
@@ -105,6 +113,20 @@ spec:
               value: /tls/tls.crt
             - name: Kestrel__Endpoints__Grpc__Certificate__KeyPath
               value: /tls/tls.key
+            {{- end }}
+            {{- if .Values.monitoring.enabled }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://{{ include "rotor.fullname" . }}-prometheus:9090/api/v1/otlp
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: http/protobuf
+            - name: OTEL_METRIC_EXPORT_INTERVAL
+              value: "5000"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: rotor.node=$(POD_NAME)
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

@@ -1,0 +1,30 @@
+rotor:
+  address: http://rotor:8080
+  # The Rotor release's auth.clientToken.
+  token: ""
+image:
+  csharp: rotor-loadtest-csharp:dev
+  java: rotor-loadtest-java:dev
+  cli: rotor-cli:dev
+  pullPolicy: IfNotPresent
+
+# The client variables of loadtest/README.md.
+load:
+  TASKS: 10000
+  PAYLOAD_BYTES: 256
+  PREFETCH: 2000
+  PROCESSING_MS: 5
+  RESCHEDULE_MIN_MS: 1000
+  RESCHEDULE_MAX_MS: 9000
+  PAST_RATIO: 0.02
+
+# Empty: each client creates its own queue with TASKS tasks. Otherwise a pre-install seed Job adds these
+# tasks first and each client consumes its queues at their periods.
+queues: []
+  # - {name: hourly-8m, tasks: 8000000, period: 1h, consumer: csharp}
+scale: 1
+seedConcurrency: 8
+# Per queue. The Java client uses a thread for each unacknowledged task.
+javaPrefetch: 200
+
+resources: {}

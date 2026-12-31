@@ -1,0 +1,240 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rotor.fullname" . }}-prometheus
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    # Rotor pushes its metrics to the OTLP receiver; nothing needs scraping.
+    global:
+      evaluation_interval: 5s
+    otlp:
+      promote_resource_attributes: [rotor.node]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rotor.fullname" . }}-prometheus
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "rotor.monitoringSelectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: prometheus
+  template:
+    metadata:
+      labels:
+        {{- include "rotor.monitoringSelectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: prometheus
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          image: {{ .Values.monitoring.prometheus.image | quote }}
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --web.enable-otlp-receiver
+            - --query.lookback-delta=15s
+            - --storage.tsdb.path=/prometheus
+            {{- if .Values.gateway.enabled }}
+            # Links point under /prometheus on the Gateway; serving stays at / for probes and OTLP.
+            - --web.external-url={{ ternary "https" "http" .Values.gateway.tls.enabled }}://{{ .Values.gateway.hostname | default "localhost" }}/prometheus
+            - --web.route-prefix=/
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.monitoring.prometheus.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "rotor.fullname" . }}-prometheus
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rotor.fullname" . }}-prometheus
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+  selector:
+    {{- include "rotor.monitoringSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rotor.fullname" . }}-grafana
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+data:
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://{{ include "rotor.fullname" . }}-prometheus:9090
+        isDefault: true
+        jsonData:
+          timeInterval: 5s
+  provider.yml: |
+    apiVersion: 1
+    providers:
+      - name: rotor
+        type: file
+        options:
+          path: /etc/grafana/dashboards
+  rotor.json: |
+    {{- .Files.Get "dashboards/rotor.json" | nindent 4 }}
+---
+{{- if not .Values.monitoring.grafana.anonymous }}
+{{- $grafanaSecret := lookup "v1" "Secret" .Release.Namespace (printf "%s-grafana" (include "rotor.fullname" .)) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "rotor.fullname" . }}-grafana
+  labels:
+    {{- include "rotor.labels" . | nindent 4 }}
+type: Opaque
+data:
+  admin-password: {{ if $grafanaSecret }}{{ index $grafanaSecret.data "admin-password" }}{{ else }}{{ randAlphaNum 32 | b64enc }}{{ end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rotor.fullname" . }}-grafana
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "rotor.monitoringSelectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: grafana
+  template:
+    metadata:
+      labels:
+        {{- include "rotor.monitoringSelectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: grafana
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: {{ .Values.monitoring.grafana.image | quote }}
+          env:
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: {{ .Values.monitoring.grafana.anonymous | quote }}
+            {{- if .Values.monitoring.grafana.anonymous }}
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            {{- else }}
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "rotor.fullname" . }}-grafana
+                  key: admin-password
+            {{- end }}
+            - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+              value: /etc/grafana/dashboards/rotor.json
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.monitoring.grafana.resources | nindent 12 }}
+          volumeMounts:
+            - name: datasource
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            - name: provider
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboards
+              mountPath: /etc/grafana/dashboards
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/grafana
+      volumes:
+        - name: datasource
+          configMap:
+            name: {{ include "rotor.fullname" . }}-grafana
+            items:
+              - key: datasource.yml
+                path: datasource.yml
+        - name: provider
+          configMap:
+            name: {{ include "rotor.fullname" . }}-grafana
+            items:
+              - key: provider.yml
+                path: provider.yml
+        - name: dashboards
+          configMap:
+            name: {{ include "rotor.fullname" . }}-grafana
+            items:
+              - key: rotor.json
+                path: rotor.json
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rotor.fullname" . }}-grafana
+  labels:
+    {{- include "rotor.monitoringLabels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+spec:
+  type: {{ .Values.monitoring.grafana.serviceType }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    {{- include "rotor.monitoringSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+{{- end }}
