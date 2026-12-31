@@ -62,6 +62,25 @@ A consumer takes its queues and periods from `SUBSCRIPTIONS`, as `queue:period` 
 period such as `30s`, `5m` or `1h`. It then adds no tasks. Runs missed while the server or consumer was away are
 skipped, not replayed. `PREFETCH` applies to each queue; the Java consumer's is `JAVA_PREFETCH`, 200 by default.
 
+## Ten million tasks on the cluster
+
+`docker-compose.cluster.10m.yml` sets up the same consumers on the [three-node cluster](#cluster-behind-a-load-balancer),
+and `CLUSTER=1` makes the script add the tasks through Envoy. Stop the other setups first.
+
+```sh
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.10m.yml up -d --build
+CLUSTER=1 SCALE=0.01 loadtest/scenarios/10m.sh
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.10m.yml logs -f csharp-client java-client
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.10m.yml down -v
+```
+
+Leave out `SCALE` for the full size. The nodes and clients use the token `loadtest-client-token`; to change it, set
+`ROTOR_CLIENT_TOKEN` for both Compose and the script. With the command-line tool on its own, use the network
+`rotor-loadtest-cluster-10m_default`, the address `http://envoy:8080` and that token (`ROTOR_TOKEN`).
+
+The cluster scenario has only been run at 1%. The [sizing](#sizing) figures are for one node: a full run here also
+runs three nodes, Azurite and Envoy on the same machine, so expect it to need more.
+
 ## Command-line tool
 
 `src/Rotor.Cli` manages queues and adds tasks, for use in scripts:
@@ -95,7 +114,7 @@ A snapshot rewrites every task of a partition while that partition waits, so the
 10 minutes or 500,000 operations (`SNAPSHOT_INTERVAL_SECONDS`, `SNAPSHOT_INTERVAL_OPS`) instead of every minute
 or 50,000. Longer intervals mean more log to replay after a restart. The rates dipped briefly around the first
 snapshot. The scenario keeps the default of 64 partitions, about 156,000 tasks each. The partition count was not
-tuned. The 10-million scenario has no cluster variant.
+tuned.
 
 ## Cluster behind a load balancer
 

@@ -4,16 +4,27 @@
 #
 #   SCALE=0.01 loadtest/scenarios/10m.sh
 #
+# Set CLUSTER=1 for the three nodes of docker-compose.cluster.yml and docker-compose.cluster.10m.yml.
+#
 # Runs the CLI in Docker, on the network of the Compose project. Set ROTOR_CLI to run it another way.
 set -euo pipefail
 
 SCALE=${SCALE:-1}
-export ROTOR_TOKEN=${ROTOR_TOKEN:-${ROTOR_CLIENT_TOKEN:-}}
+if [ "${CLUSTER:-0}" = 1 ]; then
+    server=http://envoy:8080
+    network=rotor-loadtest-cluster-10m_default
+    token=${ROTOR_CLIENT_TOKEN:-loadtest-client-token}
+else
+    server=http://rotor:8080
+    network=rotor-loadtest-10m_default
+    token=${ROTOR_CLIENT_TOKEN:-}
+fi
+export ROTOR_TOKEN=${ROTOR_TOKEN:-$token}
 
 if [ -z "${ROTOR_CLI:-}" ]; then
-    export ROTOR_ADDRESS=${ROTOR_ADDRESS:-http://rotor:8080}
+    export ROTOR_ADDRESS=${ROTOR_ADDRESS:-$server}
     docker build -q -t rotor-cli -f "$(dirname "$0")/../Dockerfile.cli" "$(dirname "$0")/../.." >/dev/null
-    ROTOR_CLI="docker run --rm --network ${ROTOR_NETWORK:-rotor-loadtest-10m_default} -e ROTOR_ADDRESS -e ROTOR_TOKEN rotor-cli"
+    ROTOR_CLI="docker run --rm --network ${ROTOR_NETWORK:-$network} -e ROTOR_ADDRESS -e ROTOR_TOKEN rotor-cli"
 fi
 
 # seed <queue> <tasks at full scale> <period over which the first runs are spread>
