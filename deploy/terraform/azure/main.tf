@@ -86,10 +86,9 @@ resource "azurerm_role_assignment" "blob_contributor" {
 }
 
 resource "azurerm_federated_identity_credential" "rotor" {
-  name                = "rotor-service-account"
-  resource_group_name = azurerm_resource_group.rotor.name
-  parent_id           = azurerm_user_assigned_identity.rotor.id
-  issuer              = azurerm_kubernetes_cluster.rotor.oidc_issuer_url
-  subject             = "system:serviceaccount:${var.kubernetes_namespace}:${var.service_account_name}"
-  audience            = ["api://AzureADTokenExchange"]
+  name                      = "rotor-service-account"
+  user_assigned_identity_id = azurerm_user_assigned_identity.rotor.id
+  issuer                    = azurerm_kubernetes_cluster.rotor.oidc_issuer_url
+  subject                   = "system:serviceaccount:${var.kubernetes_namespace}:${var.service_account_name}"
+  audience                  = ["api://AzureADTokenExchange"]
 }
