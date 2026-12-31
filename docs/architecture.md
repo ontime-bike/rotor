@@ -222,11 +222,13 @@ Rotor.sln
       "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use; machine name and internal port when omitted
       "NodeId": "", // generated when empty
       "LeaseDurationSeconds": 15, // 15 to 60
-      "ConnectionString": "" // leases and node registry; defaults to Storage:ConnectionString
+      "ConnectionString": "", // leases and node registry; defaults to the storage account
+      "ServiceUri": "" // the same, without keys; defaults to the storage account
     },
     "Storage": {
       "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob"
       "ConnectionString": "./data/rotor", // a directory, or an Azure Storage connection string
+      "ServiceUri": "", // AzureBlob without keys: https://<account>.blob.core.windows.net; replaces ConnectionString
       "Container": "rotor", // AzureBlob only
       "SnapshotIntervalOps": 50000,
       "SnapshotIntervalSeconds": 60
@@ -244,6 +246,10 @@ Rotor.sln
 ```
 
 ---
+
+### Azure identity
+
+With a `ServiceUri`, Rotor authenticates to Blob Storage with `DefaultAzureCredential` (workload identity on AKS, managed identity, or a developer's `az login`) and needs no key. The identity needs `Storage Blob Data Contributor` on the container. `Cluster:ConnectionString`, then `Cluster:ServiceUri`, override the storage settings for leases. See `deploy/README.md`.
 
 ### Security
 

@@ -3,3 +3,10 @@
 **/target/
 **/data/
 .git/
+deploy
+.terraform
+**/.terraform
+*.tfstate*
+**/*.tfstate*
+*.tfvars
+**/*.tfvars

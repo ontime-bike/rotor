@@ -1,0 +1,10 @@
+Rotor's gRPC endpoint: {{ include "rotor.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+{{- if not (or .Values.auth.existingSecret .Values.auth.clientToken) }}
+WARNING: clients are not authenticated (auth.existingSecret or auth.clientToken).
+{{- end }}
+{{- if not (or .Values.auth.existingSecret .Values.auth.clusterToken) }}
+WARNING: the internal port 8082 accepts any caller that can reach a pod (auth.existingSecret or auth.clusterToken).
+{{- end }}
+{{- if not .Values.tls.existingSecret }}
+Traffic is not encrypted; keep the service inside a private network or set tls.existingSecret.
+{{- end }}

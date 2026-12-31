@@ -484,3 +484,11 @@ $RECYCLE.BIN/
 # Rotor local data
 data/
 target/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+tfplan

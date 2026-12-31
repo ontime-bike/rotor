@@ -35,3 +35,6 @@ Left for the owner to decide, to be addressed in later phases.
 - The Java SDK reads client keys only as unencrypted PKCS#8 PEM.
 - A stopping SDK consumer leaves tasks already on the way to it until their lease expires; there is no way to hand them back.
 - The Azurite image is not pinned to a version.
+- Azure deployment (`deploy/`): never applied to a real subscription. No pipeline builds or releases it, and Terraform keeps local state.
+- Azure deployment: the storage account and registry have public endpoints (signed-in access only); no private endpoints or network rules.
+- Helm chart: no TLS between nodes, NetworkPolicy, or metrics collector and dashboard.
