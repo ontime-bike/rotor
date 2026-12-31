@@ -24,8 +24,6 @@ Each client creates its own queue and `TASKS` tasks in it, and then reschedules 
 | `PROCESSING_MS` | 5 | Simulated processing time per task |
 | `RESCHEDULE_MIN_MS`, `RESCHEDULE_MAX_MS` | 1000, 9000 | How far ahead tasks are rescheduled |
 | `PAST_RATIO` | 0.02 | Share rescheduled up to 1 s in the past |
-| `INITIAL_SPREAD_MS` | `RESCHEDULE_MAX_MS` | Tasks are first scheduled at random within this time from now |
-| `SEED_CONCURRENCY` | `8` | Batches of 500 tasks enqueued at once while seeding, per client |
 | `ROTOR_STORAGE` | FileSystem | `FileSystem` or `Memory` |
 | `ROTOR_DURABILITY` | CommitWindow | `None`, `Immediate` or `CommitWindow` |
 | `ROTOR_CLIENT_TOKEN` | none | Bearer token clients must send |
@@ -36,37 +34,61 @@ Tasks rescheduled into the past count their distance to now as dispatch lag, so 
 
 ## Ten million tasks
 
-`docker-compose.10m.yml` changes the single-node setup to this scenario:
+Here the tasks and their consumers are set up separately. `docker-compose.10m.yml` turns the clients into
+consumers, which only reschedule tasks, and `scenarios/10m.sh` adds the tasks with the command-line tool.
 
-| Queue | Client | Tasks | Period | Executions/s |
+| Queues | Tasks each | Period | Consumer | Executions/s |
 | --- | --- | --- | --- | --- |
-| `hourly` | `csharp-client` | 8,000,000 | 1 hour | ~2,222 |
-| `every-5m` | `java-client` | 2,000,000 | 5 minutes | ~6,667 |
+| `hourly-8m` | 8,000,000 | 1 hour | `csharp-client` | ~2,222 |
+| `hourly-20k` | 20,000 | 1 hour | `csharp-client` | ~6 |
+| `every-5m-01` to `every-5m-10` | 200,000 | 5 minutes | `java-client` | ~6,667 in total |
 
-Stop the other setups first, as they use the same ports. To try it at 1% of the size:
+Stop the other setups first, as they use the same ports. To try it at 1% of the size, on Linux, macOS or WSL:
 
 ```sh
-HOURLY_TASKS=80000 EVERY_5M_TASKS=20000 \
-  docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml up -d --build
+docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml up -d --build
+SCALE=0.01 loadtest/scenarios/10m.sh
 docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml logs -f csharp-client java-client
 docker compose -f loadtest/docker-compose.yml -f loadtest/docker-compose.10m.yml down -v
 ```
 
-Leave out `HOURLY_TASKS` and `EVERY_5M_TASKS` for the full size. The rate scales with the task counts.
+Leave out `SCALE` for the full size. The rate scales with it.
 
-Each task is first scheduled at a random time within its period, so the load is even from the start. It then runs
-at a fixed period; runs missed while the server or client was away are skipped, not replayed. Seeding takes a
-while at full size, and the clients log `seeding <done>/<total>` until it ends.
+The script spreads each queue's first runs over its period, so the load is even once seeding ends. Running it again
+leaves existing tasks as they are; use `down -v` first to change the size. It also reads `PAYLOAD_BYTES`,
+`SEED_CONCURRENCY` and `ROTOR_CLIENT_TOKEN`.
+
+A consumer takes its queues and periods from `SUBSCRIPTIONS`, as `queue:period` pairs separated by commas, with a
+period such as `30s`, `5m` or `1h`. It then adds no tasks. Runs missed while the server or consumer was away are
+skipped, not replayed. `PREFETCH` applies to each queue; the Java consumer's is `JAVA_PREFETCH`, 200 by default.
+
+## Command-line tool
+
+`src/Rotor.Cli` manages queues and adds tasks, for use in scripts:
+
+```sh
+dotnet run --project src/Rotor.Cli -c Release -- help
+dotnet run --project src/Rotor.Cli -c Release -- seed --create-queue --queue jobs --tasks 1000 --spread 5m
+```
+
+Without the .NET SDK, build `loadtest/Dockerfile.cli` and run it on the Compose network:
+
+```sh
+docker build -t rotor-cli -f loadtest/Dockerfile.cli .
+docker run --rm --network rotor-loadtest_default -e ROTOR_ADDRESS=http://rotor:8080 rotor-cli list-queues
+```
+
+The commands are `create-queue`, `delete-queue`, `list-queues` and `seed`. It does not take TLS certificates.
 
 ### Sizing
 
-Measured over 16 minutes at full size on one 8-core, 31 GB machine running the server, both clients, Prometheus
+Measured over 13 minutes at full size on one 8-core, 31 GB machine running the server, both clients, Prometheus
 and Grafana, with 256-byte payloads and the default `FileSystem` storage and `CommitWindow` durability:
 
-- Seeding finished in about a minute, and both queues then held their target rates on average.
-- The server used about 2 cores and 7 GiB of memory, rising to 12 GiB with the first snapshot. Give Docker at
+- The script seeded all queues in 44 seconds, and each queue then held its target rate on average.
+- The server used about 2 cores and 7 GiB of memory, rising to 13 GiB with the first snapshot. Give Docker at
   least 16 GB.
-- `/data` peaked at 4 GB. Allow at least 10 GB of disk, more for larger payloads.
+- `/data` peaked at about 4 GB. Allow at least 10 GB of disk, more for larger payloads.
 - A restart of the server was ready again in under 30 seconds.
 
 A snapshot rewrites every task of a partition while that partition waits, so the scenario takes them every

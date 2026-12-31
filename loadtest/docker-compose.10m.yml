@@ -1,10 +1,6 @@
-# Ten million tasks: 8M run every hour and 2M every 5 minutes. Use together with docker-compose.yml.
+# Consumers of the 10 million task scenario. Use together with docker-compose.yml, and add the tasks with
+# scenarios/10m.sh.
 name: rotor-loadtest-10m
-
-x-scenario: &scenario
-  PAST_RATIO: "0"
-  PAYLOAD_BYTES: ${PAYLOAD_BYTES:-256}
-  SEED_CONCURRENCY: ${SEED_CONCURRENCY:-8}
 
 services:
   rotor:
@@ -18,18 +14,14 @@ services:
 
   csharp-client:
     environment:
-      <<: *scenario
-      QUEUE: hourly
-      TASKS: ${HOURLY_TASKS:-8000000}
-      RESCHEDULE_MIN_MS: "3600000"
-      RESCHEDULE_MAX_MS: "3600000"
-      INITIAL_SPREAD_MS: "3600000"
+      SUBSCRIPTIONS: hourly-8m:1h,hourly-20k:1h
+      PAST_RATIO: "0"
 
   java-client:
     environment:
-      <<: *scenario
-      QUEUE: every-5m
-      TASKS: ${EVERY_5M_TASKS:-2000000}
-      RESCHEDULE_MIN_MS: "300000"
-      RESCHEDULE_MAX_MS: "300000"
-      INITIAL_SPREAD_MS: "300000"
+      SUBSCRIPTIONS: >-
+        every-5m-01:5m,every-5m-02:5m,every-5m-03:5m,every-5m-04:5m,every-5m-05:5m,
+        every-5m-06:5m,every-5m-07:5m,every-5m-08:5m,every-5m-09:5m,every-5m-10:5m
+      PAST_RATIO: "0"
+      # Per queue. The Java client uses a thread for each unacknowledged task.
+      PREFETCH: ${JAVA_PREFETCH:-200}

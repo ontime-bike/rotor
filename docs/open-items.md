@@ -29,6 +29,7 @@ Left for the owner to decide, to be addressed in later phases.
 - RabbitMQ transport (optional in Phase 2) is not started.
 - No maximum payload size: a task close to 4 MiB can be accepted but too large for a default client.
 - Consumers on a partition owner's node are preferred, so competing consumers are unevenly loaded.
+- `rotor-cli` has no options for TLS certificates.
 - Consumer SDKs (C# in `src/Rotor.Client`, Java in `sdk/java`) are not published as packages.
 - The Java SDK runs each handler on a platform thread, so a large `maxInFlight` with blocking handlers means as many threads.
 - The Java SDK reads client keys only as unencrypted PKCS#8 PEM.
