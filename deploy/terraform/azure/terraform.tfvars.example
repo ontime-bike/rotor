@@ -2,7 +2,8 @@ subscription_id = "00000000-0000-0000-0000-000000000000"
 name            = "rotor"
 location        = "westeurope"
 
-# node_count          = 3
-# node_vm_size        = "Standard_D4s_v5"
+# The defaults use 4 vCPUs (2 x 2). Raise either one if your subscription's quota allows.
+# node_count          = 2
+# node_vm_size        = "Standard_D2s_v5"
 # storage_replication = "ZRS" # LRS where the region has no zones
 # tags                = { environment = "production" }

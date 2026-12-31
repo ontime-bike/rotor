@@ -19,6 +19,11 @@ terraform init
 terraform apply
 ```
 
+The AKS node pool defaults to two `Standard_D2s_v5` nodes, 4 vCPUs in total, and the chart's requests are sized for
+three replicas on it. Set `node_count` and `node_vm_size` in `terraform.tfvars` to change it, and raise `resources` in
+the chart for heavier loads. `az vm list-usage --location <location> -o table` shows the quota. A node pool upgrade
+adds a node first, which needs 2 vCPUs more than the default uses.
+
 State is kept locally; configure a [remote backend](https://developer.hashicorp.com/terraform/language/backend/azurerm)
 before sharing the deployment.
 
