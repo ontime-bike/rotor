@@ -119,7 +119,7 @@ resources:
     cpu: 250m
     memory: 1Gi
   limits:
-    memory: 3Gi
+    memory: 4Gi
 
 # How long a node may take to recover its partitions before it is restarted.
 startupTimeoutSeconds: 600
