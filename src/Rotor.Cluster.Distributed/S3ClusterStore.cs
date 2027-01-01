@@ -258,14 +258,36 @@ public sealed class S3ClusterStore(IAmazonS3 client, string bucket) : IClusterSt
 
         public long Epoch => state.Epoch;
 
-        public async ValueTask<bool> RenewAsync(CancellationToken cancellationToken)
-        {
-            var renewed = await store.TryPutAsync(key, state with { Nonce = Guid.NewGuid() }, _tag, cancellationToken);
-            _tag = renewed ?? _tag;
-            return renewed is not null;
-        }
+        public async ValueTask<bool> RenewAsync(CancellationToken cancellationToken) =>
+            await RewriteAsync(state.Owner, cancellationToken);
 
         public async ValueTask ReleaseAsync(CancellationToken cancellationToken) =>
-            await store.TryPutAsync(key, state with { Owner = null, Nonce = Guid.NewGuid() }, _tag, cancellationToken);
+            await RewriteAsync(null, cancellationToken);
+
+        private async Task<bool> RewriteAsync(ClusterNode? owner, CancellationToken cancellationToken)
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                var next = state with { Owner = owner, Nonce = Guid.NewGuid() };
+                if (await store.TryPutAsync(key, next, _tag, cancellationToken) is { } written)
+                {
+                    // Kept after a release, so that a late renewal cannot take the lease back.
+                    _tag = owner is null ? _tag : written;
+                    return true;
+                }
+
+                // A renewal that overlapped or was cancelled leaves the ETag behind while the lease is still this one.
+                if (await store.TryGetAsync<LeaseState>(key, cancellationToken) is not { } current
+                    || current.Value.Epoch != state.Epoch
+                    || current.Value.Owner != state.Owner)
+                {
+                    return false;
+                }
+
+                _tag = current.Tag;
+            }
+
+            return false;
+        }
     }
 }

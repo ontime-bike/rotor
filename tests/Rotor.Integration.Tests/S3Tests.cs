@@ -221,6 +221,33 @@ public sealed class S3Tests
         Assert.Null(await delayed.TryAcquireAsync(0, b, duration, default));
     }
 
+    [MinioFact]
+    public async Task ARenewalThatOvertakesAReleaseDoesNotKeepTheLeaseHeld()
+    {
+        using var client = Minio.Client();
+        var store = new S3ClusterStore(client, _bucket);
+        await store.InitializeAsync(1, default);
+        var lease = (await store.TryAcquireAsync(
+            0, new ClusterNode("a", "http://a:8080"), TimeSpan.FromSeconds(15), default))!;
+        var renewed = false;
+        client.BeforeRequestEvent += (_, e) =>
+        {
+            if (!renewed && e is WebServiceRequestEventArgs { Request: PutObjectRequest put }
+                && put.ContentBody.Contains("\"Owner\":null"))
+            {
+                // Lands between the release choosing its ETag and writing.
+                renewed = true;
+                Assert.True(Task.Run(async () => await lease.RenewAsync(default)).GetAwaiter().GetResult());
+            }
+        };
+
+        await lease.ReleaseAsync(default);
+
+        Assert.True(renewed);
+        Assert.Empty(await store.GetOwnersAsync(default));
+        Assert.False(await lease.RenewAsync(default));
+    }
+
     private async Task<List<S3Object>> ObjectsAsync(string prefix)
     {
         using var client = Minio.Client();
