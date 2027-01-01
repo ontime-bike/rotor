@@ -4,6 +4,7 @@ using Amazon.S3;
 using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
+using k8s;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry.Metrics;
@@ -183,6 +184,9 @@ public static class RotorHost
                 services.AddSingleton<IClusterStore>(_ => new S3ClusterStore(
                     S3Client(key => cluster[key] ?? storage[key]), cluster["Bucket"] ?? Bucket(storage)));
                 break;
+            case "KUBERNETES":
+                services.AddSingleton<IClusterStore>(p => KubernetesStore(cluster, p.GetRequiredService<TimeProvider>()));
+                break;
             default:
                 throw new InvalidOperationException($"Rotor:Cluster:Store '{store}' is not supported.");
         }
@@ -190,6 +194,19 @@ public static class RotorHost
         services.AddSingleton<DistributedCoordinator>();
         services.AddSingleton<IPartitionCoordinator>(p => p.GetRequiredService<DistributedCoordinator>());
         services.AddSingleton<IPartitionLocator>(p => p.GetRequiredService<DistributedCoordinator>());
+    }
+
+    private static KubernetesClusterStore KubernetesStore(IConfigurationSection cluster, TimeProvider time)
+    {
+        // A Kubeconfig wins over the pod's service account; without either, the default kubeconfig applies.
+        var config = cluster["Kubeconfig"] is { Length: > 0 } path
+            ? KubernetesClientConfiguration.BuildConfigFromConfigFile(path)
+            : KubernetesClientConfiguration.IsInCluster()
+                ? KubernetesClientConfiguration.InClusterConfig()
+                : KubernetesClientConfiguration.BuildConfigFromConfigFile();
+        var @namespace = cluster["Namespace"] is { Length: > 0 } configured ? configured : config.Namespace ?? "default";
+        var prefix = cluster["LeasePrefix"] is { Length: > 0 } own ? own : "rotor";
+        return new KubernetesClusterStore(new Kubernetes(config), @namespace, prefix, time);
     }
 
     // A ServiceUri wins over the storage ConnectionString, which appsettings.json fills with a directory.

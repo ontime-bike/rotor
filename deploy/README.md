@@ -177,6 +177,15 @@ kubectl create secret generic rotor-storage --from-literal=connection-string='..
 helm install rotor deploy/helm/rotor --set image.repository=... --set storage.existingSecret=rotor-storage
 ```
 
+### Leases in Kubernetes
+
+`--set cluster.store=Kubernetes` keeps partition ownership in `Lease` objects in the release's namespace instead of in
+storage, which still holds the tasks (`AzureBlob` or `S3`). The chart adds the Role the nodes need.
+
+- Stop every node before changing the store of a running release (`kubectl scale deployment <name> --replicas=0`):
+  nodes using different stores do not see each other's leases.
+- `helm uninstall` leaves the leases: `kubectl delete lease -l rotor.io/cluster=<release's full name>`.
+
 ## Operating it
 
 - **Access:** the Service is `ClusterIP`. For clients outside the cluster, set `tls.existingSecret` and a client token

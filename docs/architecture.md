@@ -179,8 +179,9 @@ The node registry and partition leases sit behind `IClusterStore`, chosen by `Ro
 
 - **`AzureBlob`**: blob leases, which the service expires.
 - **`S3`**: one object per partition (owner, epoch, time to live), acquired and renewed with conditional writes. A lease has expired when the object has not been rewritten for its time to live plus a second, by the store's clock.
+- **`Kubernetes`**: one `coordination.k8s.io/v1` `Lease` per partition and per node, changed only on the `resourceVersion` that was read. As in Kubernetes leader election, a lease has expired once a node has seen it unchanged for its duration, so clocks do not matter, but a node that has just started waits that long before taking over a dead node's partitions. Settings under `Rotor:Cluster`: `Namespace` (default: the pod's), `LeasePrefix` (default `rotor`; one per cluster in a namespace) and `Kubeconfig` (default: the pod's service account, else the local kubeconfig). It needs `get`, `list`, `create`, `update`, `patch` and `delete` on `leases`.
 
-A Kubernetes implementation (`Lease` objects) is planned and not implemented.
+  Each partition's epoch is kept on its `Lease`, and starts from the current Unix time when there is none, so that it stays above the epochs already in storage. Changing an existing cluster to `Kubernetes` therefore works; changing back to `AzureBlob` or `S3` needs empty storage. Stop every node before changing the store.
 
 ---
 
