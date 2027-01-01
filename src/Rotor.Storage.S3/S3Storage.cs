@@ -54,6 +54,11 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
             return [];
         }
 
+        foreach (var gone in _queues.Keys.Except(objects.Select(item => item.Key)))
+        {
+            _queues.TryRemove(gone, out _);
+        }
+
         var queues = new List<QueueId>(objects.Count);
         foreach (var item in objects)
         {

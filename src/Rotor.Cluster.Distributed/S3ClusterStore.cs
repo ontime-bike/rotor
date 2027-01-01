@@ -66,6 +66,11 @@ public sealed class S3ClusterStore(IAmazonS3 client, string bucket) : IClusterSt
         }
 
         var now = await NowAsync(cancellationToken);
+        foreach (var gone in _nodes.Keys.Except(listed.Select(item => item.Key)))
+        {
+            _nodes.TryRemove(gone, out _);
+        }
+
         var nodes = new List<ClusterNode>();
         foreach (var item in listed)
         {
