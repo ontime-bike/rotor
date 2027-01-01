@@ -48,7 +48,6 @@ public sealed class S3ClusterStore(IAmazonS3 client, string bucket) : IClusterSt
     public async ValueTask<IReadOnlyList<ClusterNode>> HeartbeatAsync(
         ClusterNode self, TimeSpan ttl, CancellationToken cancellationToken)
     {
-        var started = Stopwatch.GetTimestamp();
         await client.PutObjectAsync(
             new PutObjectRequest
             {
@@ -57,11 +56,13 @@ public sealed class S3ClusterStore(IAmazonS3 client, string bucket) : IClusterSt
                 ContentBody = JsonSerializer.Serialize(new NodeState(self.Address, ttl.TotalSeconds))
             },
             cancellationToken);
+        // Taken after the write: counting its latency as time since the store's stamp would expire leases early.
+        var written = Stopwatch.GetTimestamp();
 
         var listed = await ListAsync(NodePrefix, cancellationToken);
         if (listed.FirstOrDefault(item => item.Key == NodePrefix + self.Id) is { } own)
         {
-            _clock = new Anchor(Modified(own.LastModified), started);
+            _clock = new Anchor(Modified(own.LastModified), written);
         }
 
         var now = await NowAsync(cancellationToken);
@@ -141,12 +142,11 @@ public sealed class S3ClusterStore(IAmazonS3 client, string bucket) : IClusterSt
     {
         if (_clock is not { } clock)
         {
-            var started = Stopwatch.GetTimestamp();
             const string key = "cluster/clock";
             await client.PutObjectAsync(
                 new PutObjectRequest { BucketName = bucket, Key = key, ContentBody = "" }, cancellationToken);
             var metadata = await client.GetObjectMetadataAsync(bucket, key, cancellationToken);
-            _clock = clock = new Anchor(Modified(metadata.LastModified), started);
+            _clock = clock = new Anchor(Modified(metadata.LastModified), Stopwatch.GetTimestamp());
         }
 
         return clock.Time + Stopwatch.GetElapsedTime(clock.Timestamp);

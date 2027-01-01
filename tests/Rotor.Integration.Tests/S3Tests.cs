@@ -1,4 +1,5 @@
 using System.Text;
+using Amazon.Runtime;
 using Amazon.S3.Model;
 using Rotor.Cluster.Distributed;
 using Rotor.Core;
@@ -193,6 +194,31 @@ public sealed class S3Tests
         var second = (await store.TryAcquireAsync(0, b, duration, default))!;
         Assert.True(second.Epoch > first.Epoch);
         Assert.False(await first.RenewAsync(default));
+    }
+
+    [MinioFact]
+    public async Task ASlowHeartbeatDoesNotExpireOtherNodesLeasesEarly()
+    {
+        using var slow = Minio.Client();
+        slow.BeforeRequestEvent += (_, e) =>
+        {
+            if (e is WebServiceRequestEventArgs { Request: PutObjectRequest put } && put.Key.StartsWith("cluster/nodes/"))
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(8));
+            }
+        };
+        var store = new S3ClusterStore(Minio.Client(), _bucket);
+        var delayed = new S3ClusterStore(slow, _bucket);
+        await store.InitializeAsync(1, default);
+        var a = new ClusterNode("a", "http://a:8080");
+        var b = new ClusterNode("b", "http://b:8080");
+        var duration = TimeSpan.FromSeconds(5);
+        var heartbeat = Task.Run(async () => await delayed.HeartbeatAsync(b, duration, default));
+        await Task.Delay(TimeSpan.FromSeconds(7));
+        Assert.NotNull(await store.TryAcquireAsync(0, a, duration, default));
+        await heartbeat;
+
+        Assert.Null(await delayed.TryAcquireAsync(0, b, duration, default));
     }
 
     private async Task<List<S3Object>> ObjectsAsync(string prefix)
