@@ -1,4 +1,7 @@
 {{- if eq (lower .Values.cluster.store) "kubernetes" }}
+{{- if and (not .Values.serviceAccount.create) (eq (include "rotor.serviceAccountName" .) "default") }}
+{{- fail "cluster.store Kubernetes grants write access to Leases: set serviceAccount.name to a ServiceAccount other than default, or serviceAccount.create" }}
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -23,5 +26,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "rotor.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
 {{- end }}
