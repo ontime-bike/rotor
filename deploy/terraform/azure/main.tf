@@ -71,6 +71,25 @@ resource "azurerm_storage_container" "rotor" {
   storage_account_id = azurerm_storage_account.rotor.id
 }
 
+# For load tests run from outside Azure, which have no managed identity and sign in with the account key.
+resource "azurerm_storage_account" "loadtest" {
+  name                            = "${var.name}lt${random_string.suffix.result}"
+  location                        = azurerm_resource_group.rotor.location
+  resource_group_name             = azurerm_resource_group.rotor.name
+  account_kind                    = "BlockBlobStorage"
+  account_tier                    = "Premium"
+  account_replication_type        = var.loadtest_storage_replication
+  shared_access_key_enabled       = true
+  allow_nested_items_to_be_public = false
+  min_tls_version                 = "TLS1_2"
+  tags                            = var.tags
+}
+
+resource "azurerm_storage_container" "loadtest" {
+  name               = var.container_name
+  storage_account_id = azurerm_storage_account.loadtest.id
+}
+
 resource "azurerm_user_assigned_identity" "rotor" {
   name                = "${var.name}-storage"
   location            = azurerm_resource_group.rotor.location

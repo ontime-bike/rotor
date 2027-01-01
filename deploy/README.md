@@ -136,6 +136,36 @@ helm upgrade rotor deploy/helm/rotor -n rotor --reset-then-reuse-values \
   --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string 'extraEnv[1].value=600'
 ```
 
+### Local load test against Azure Storage
+
+Terraform also creates a second, premium block blob account that accepts its key, for running Rotor on your machine
+against real Azure Storage. To create it without the cluster and its compute, from the repository root:
+
+```sh
+tf=deploy/terraform/azure
+terraform -chdir=$tf apply -target=azurerm_storage_container.loadtest
+export ROTOR_STORAGE_CONNECTION_STRING="$(terraform -chdir=$tf output -raw loadtest_storage_connection_string)"
+```
+
+Then run one of these, in the same shell:
+
+```sh
+# Docker Compose, three nodes, 10 million tasks (add SCALE=0.01 to the script to try it first)
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.10m.yml up -d --build
+CLUSTER=1 loadtest/scenarios/10m.sh
+
+# Local Kubernetes
+loadtest/k8s.sh up 10m
+```
+
+- Run only one of them at a time: they share the `rotor` container.
+- Tasks stay in the account after `down`. Remove queues with `rotor-cli delete-queue` before you stop the nodes, or
+  recreate the container (`apply -replace=azurerm_storage_container.loadtest` with the same `-target`).
+- Results include the latency and upload bandwidth from your machine to the region, so expect less than nodes in
+  the same region would reach. Choose a `location` close to you.
+- The connection string is a full-access key, and it is also kept in the Terraform state.
+- You pay for what is stored and for operations; `terraform destroy` removes the account.
+
 ## The chart elsewhere
 
 Rotor's clusters keep their state in Azure Blob Storage, so that is needed wherever the chart runs. Outside AKS, either
