@@ -34,7 +34,7 @@ spec:
       containers:
         - name: minio
           image: {{ .Values.minio.image | quote }}
-          args: ["server", "/data"]
+          args: ["server", "/data", "--console-address", ":9001"]
           env:
             - name: MINIO_ROOT_USER
               valueFrom:
@@ -49,6 +49,8 @@ spec:
           ports:
             - name: s3
               containerPort: 9000
+            - name: console
+              containerPort: 9001
           readinessProbe:
             httpGet:
               path: /minio/health/ready
@@ -81,6 +83,9 @@ spec:
     - name: s3
       port: 9000
       targetPort: s3
+    - name: console
+      port: 9001
+      targetPort: console
   selector:
     {{- include "rotor.monitoringSelectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: minio

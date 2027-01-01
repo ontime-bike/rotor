@@ -90,6 +90,8 @@ gateway:
       email: ""
   # CIDRs that may reach Grafana, Prometheus and Rotor. Empty allows everyone.
   allowedSourceRanges: []
+  # For local clusters only: also routes MinIO (9000, console 9001) or Azurite (10000), whichever is enabled.
+  exposeLocalStorage: false
 
 service:
   type: ClusterIP
