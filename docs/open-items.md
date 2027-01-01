@@ -17,8 +17,10 @@ Left for the owner to decide, to be addressed in later phases.
 - Windows: directory entries are not synced (accepted for development; not verified).
 
 ## Testing
-- Nothing has run against real Azure, only Azurite.
-- Maximum throughput is unmeasured, for one node or a cluster; load tests ran at fixed rates of up to about 8,900 tasks/s (10 million tasks on one node).
+- Real Azure Storage (Premium `BlockBlobStorage`) has run 10 million tasks at about 8,900 tasks/s from a local machine
+  ([results](benchmarks/10m-azure-premium.md)). Still to do: latency with Rotor in AKS in the same region, a soak of several
+  hours, and failover against real storage.
+- Maximum throughput is unmeasured, for one node or a cluster; load tests ran at fixed rates of about 8,900 tasks/s once caught up (10 million tasks).
 - A silent network cut between nodes, and the keepalive that should detect it, are untested.
 
 ## Features and operations
@@ -35,6 +37,6 @@ Left for the owner to decide, to be addressed in later phases.
 - The Java SDK reads client keys only as unencrypted PKCS#8 PEM.
 - A stopping SDK consumer leaves tasks already on the way to it until their lease expires; there is no way to hand them back.
 - The Azurite image is not pinned to a version.
-- Azure deployment (`deploy/`): never applied to a real subscription. No pipeline builds or releases it, and Terraform keeps local state.
+- Azure deployment (`deploy/`): Rotor has never run in AKS. No pipeline builds or releases it, and Terraform keeps local state.
 - Azure deployment: the storage account and registry have public endpoints (signed-in access only); no private endpoints or network rules.
 - Helm chart: no TLS between nodes, NetworkPolicy, or metrics collector and dashboard.
