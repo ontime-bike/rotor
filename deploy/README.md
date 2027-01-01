@@ -154,9 +154,6 @@ Then run one of these, in the same shell:
 docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.10m.yml up -d --build
 CLUSTER=1 loadtest/scenarios/10m.sh
 
-# Docker Compose, one node
-ROTOR_STORAGE=AzureBlob docker compose -f loadtest/docker-compose.yml up -d --build
-
 # Local Kubernetes
 loadtest/k8s.sh up 10m
 ```

@@ -18,7 +18,7 @@ services:
       dockerfile: loadtest/Dockerfile.rotor
     environment:
       Rotor__Storage__Provider: ${ROTOR_STORAGE:-FileSystem}
-      Rotor__Storage__ConnectionString: ${ROTOR_STORAGE_CONNECTION_STRING:-/data}
+      Rotor__Storage__ConnectionString: /data
       Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
       Rotor__Security__Client__Token: ${ROTOR_CLIENT_TOKEN:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
