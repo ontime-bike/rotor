@@ -316,18 +316,31 @@ public sealed class ClusterTests
     [InlineData("S3", "AzureBlob", typeof(AzureBlobClusterStore))]
     [InlineData("AzureBlob", null, typeof(AzureBlobClusterStore))]
     [InlineData("AzureBlob", "s3", typeof(S3ClusterStore))]
+    [InlineData("AzureBlob", "Kubernetes", typeof(KubernetesClusterStore))]
+    [InlineData("S3", "kubernetes", typeof(KubernetesClusterStore))]
     public async Task TheClusterStoreDefaultsToTheStorageProvider(string storage, string? store, Type expected)
     {
+        var kubeconfig = Path.GetTempFileName();
+        await File.WriteAllTextAsync(kubeconfig, """
+            apiVersion: v1
+            kind: Config
+            clusters: [{ name: test, cluster: { server: "http://127.0.0.1:1" } }]
+            users: [{ name: test, user: { token: test } }]
+            contexts: [{ name: test, context: { cluster: test, user: test } }]
+            current-context: test
+            """);
         await using var app = Rotor.Host.RotorHost.Build(
         [
             "--Rotor:Cluster:Mode=Distributed",
             $"--Rotor:Storage:Provider={storage}",
             "--Rotor:Storage:Region=eu-west-1",
             "--Rotor:Cluster:ConnectionString=UseDevelopmentStorage=true",
+            $"--Rotor:Cluster:Kubeconfig={kubeconfig}",
             .. store is null ? Array.Empty<string>() : [$"--Rotor:Cluster:Store={store}"]
         ]);
 
         Assert.IsType(expected, app.Services.GetRequiredService<IClusterStore>());
+        File.Delete(kubeconfig);
     }
 
     private async Task<TestHost> StartNodeAsync(

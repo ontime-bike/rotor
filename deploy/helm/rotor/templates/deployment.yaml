@@ -88,6 +88,10 @@ spec:
               value: {{ .Values.durability | quote }}
             - name: Rotor__Storage__Provider
               value: {{ .Values.storage.provider }}
+            {{- if eq (lower .Values.cluster.store) "kubernetes" }}
+            - name: Rotor__Cluster__LeasePrefix
+              value: {{ include "rotor.fullname" . }}
+            {{- end }}
             {{- with .Values.cluster.store }}
             - name: Rotor__Cluster__Store
               value: {{ . | quote }}

@@ -18,7 +18,8 @@ cluster:
   # How long a node owns a partition without renewing, 15 to 60. A longer lease rides out slow storage, but the
   # partitions of a node that dies stay unserved for longer.
   leaseDurationSeconds: 15
-  # Where leases are kept, AzureBlob or S3. Empty follows storage.provider.
+  # Where leases are kept: AzureBlob, S3 or Kubernetes (Lease objects in the release's namespace, with the Role to
+  # use them). Empty follows storage.provider.
   store: ""
 
 # An Azurite emulator as the storage, for trying the chart out without Azure. Not for production.
