@@ -4,9 +4,10 @@
 {{- if not (has .Values.storage.provider (list "AzureBlob" "S3")) }}
 {{- fail "storage.provider must be AzureBlob or S3" }}
 {{- end }}
-{{- $s3 := or (eq .Values.storage.provider "S3") (eq .Values.cluster.store "S3") }}
-{{- if and .Values.azurite.enabled (ne .Values.storage.provider "AzureBlob") }}
-{{- fail "azurite.enabled needs storage.provider AzureBlob" }}
+{{- $s3 := or (eq .Values.storage.provider "S3") (eq (lower .Values.cluster.store) "s3") }}
+{{- $azure := or (eq .Values.storage.provider "AzureBlob") (eq (lower .Values.cluster.store) "azureblob") }}
+{{- if and .Values.azurite.enabled (not $azure) }}
+{{- fail "azurite.enabled needs storage.provider or cluster.store AzureBlob" }}
 {{- end }}
 {{- if and .Values.minio.enabled (or (ne .Values.storage.provider "S3") .Values.storage.s3.serviceUrl .Values.storage.s3.existingSecret) }}
 {{- fail "minio.enabled needs storage.provider S3 and replaces storage.s3.serviceUrl and storage.s3.existingSecret: unset them" }}
@@ -91,7 +92,7 @@ spec:
             - name: Rotor__Cluster__Store
               value: {{ . | quote }}
             {{- end }}
-            {{- if eq .Values.storage.provider "AzureBlob" }}
+            {{- if $azure }}
             - name: Rotor__Storage__Container
               value: {{ .Values.storage.container | quote }}
             {{- if .Values.storage.existingSecret }}
