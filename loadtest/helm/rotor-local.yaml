@@ -4,6 +4,9 @@ image:
   pullPolicy: IfNotPresent
 azurite:
   enabled: true
+# Used instead of Azurite with STORAGE=s3. A made-up key that exists only inside that MinIO.
+minio:
+  secretKey: loadtest-minio-secret
 cluster:
   # Azurite can stall long enough during snapshots for a 15 s lease to expire.
   leaseDurationSeconds: 60

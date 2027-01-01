@@ -8,7 +8,8 @@
 # 'up' seeds the queues (for 10m and mixed) and starts the consumers; 'down' removes both Helm releases, any
 # seed Job, and the namespace if 'up' created it. To switch scenarios, run 'down' first: queues survive in Azurite until then. Azurite stores
 # blobs on disk (AZURITE_IN_MEMORY=true keeps them in memory and loses them on restart — slower in the local
-# test). ROTOR_STORAGE_CONNECTION_STRING uses that Azure Storage account instead of Azurite. CONTEXT (docker-desktop), NAMESPACE (rotor), SCALE and TASKS override the defaults.
+# test). STORAGE=s3 uses S3 storage and S3 leases on MinIO instead, which is lost when its pod restarts.
+# ROTOR_STORAGE_CONNECTION_STRING uses that Azure Storage account instead of Azurite. CONTEXT (docker-desktop), NAMESPACE (rotor), SCALE and TASKS override the defaults.
 #
 # TARGET=aks instead runs only the consumers here, against the AKS deployment through its Gateway: it reads
 # the hostname from the AKS release's Gateway and the client token from its rotor-auth Secret
@@ -23,6 +24,7 @@ NAMESPACE=${NAMESPACE:-rotor}
 SCENARIO=${2:-${SCENARIO:-default}}
 SCALE=${SCALE:-1}
 AZURITE_IN_MEMORY=${AZURITE_IN_MEMORY:-false}
+STORAGE=${STORAGE:-azurite}
 TOKEN=loadtest-client-token
 SECRET_LABEL=rotor.loadtest/managed-by
 
@@ -42,6 +44,12 @@ case "${1:-up}" in
 up)
     case "$SCENARIO" in default | 10m | mixed) ;; *)
         echo "Unknown scenario '$SCENARIO' (default|10m|mixed)" >&2; exit 1 ;;
+    esac
+    case "$STORAGE" in azurite) ;; s3)
+        [ -z "${ROTOR_STORAGE_CONNECTION_STRING:-}" ] ||
+            { echo "STORAGE=s3 does not use ROTOR_STORAGE_CONNECTION_STRING; unset it." >&2; exit 1; } ;;
+    *)
+        echo "Unknown STORAGE '$STORAGE' (azurite|s3)" >&2; exit 1 ;;
     esac
     csharp=$(build rotor-loadtest-csharp loadtest/Dockerfile.csharp-client)
     java=$(build rotor-loadtest-java loadtest/Dockerfile.java-client)
@@ -87,6 +95,10 @@ EOF
             [ "$SCENARIO" = 10m ] && ops=1000000 seconds=1800
             extra+=(--set 'extraEnv[0].name=Rotor__Storage__SnapshotIntervalOps' --set-string "extraEnv[0].value=$ops"
                     --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string "extraEnv[1].value=$seconds")
+        fi
+        if [ "$STORAGE" = s3 ]; then
+            extra+=(--set azurite.enabled=false --set minio.enabled=true --set storage.provider=S3
+                    --set cluster.store=S3)
         fi
         if [ -n "${ROTOR_STORAGE_CONNECTION_STRING:-}" ]; then
             # A Secret made by someone else is neither overwritten nor, later, deleted.

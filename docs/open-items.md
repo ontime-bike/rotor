@@ -39,7 +39,7 @@ Left for the owner to decide, to be addressed in later phases.
 - The Azurite image is not pinned to a version.
 - S3: tested against MinIO only, not AWS S3 or Cloudflare R2; no load test or request-cost estimate. Google Cloud Storage likely needs its own backend.
 - S3: a crash during a snapshot or compaction can leave unused objects, and seals are kept for good; nothing removes them.
-- S3: the Helm chart, Terraform, Compose files and load-test scripts have no S3 settings.
+- S3: Terraform creates no S3 resources. The Compose overlay and `k8s.sh` run S3 load tests on MinIO only.
 - A Kubernetes `Lease` cluster store is not implemented.
 - The MinIO test image is Chainguard's build, pinned by digest, since `minio/minio` can no longer be pulled.
 - Azure deployment (`deploy/`): Rotor has never run in AKS. No pipeline builds or releases it, and Terraform keeps local state.

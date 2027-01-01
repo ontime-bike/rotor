@@ -1,6 +1,16 @@
 {{- if and .Values.azurite.enabled (or .Values.storage.existingSecret .Values.storage.serviceUri) }}
 {{- fail "azurite.enabled replaces Azure storage: unset storage.existingSecret and storage.serviceUri" }}
 {{- end }}
+{{- if not (has .Values.storage.provider (list "AzureBlob" "S3")) }}
+{{- fail "storage.provider must be AzureBlob or S3" }}
+{{- end }}
+{{- $s3 := or (eq .Values.storage.provider "S3") (eq .Values.cluster.store "S3") }}
+{{- if and .Values.azurite.enabled (ne .Values.storage.provider "AzureBlob") }}
+{{- fail "azurite.enabled needs storage.provider AzureBlob" }}
+{{- end }}
+{{- if and .Values.minio.enabled (or (ne .Values.storage.provider "S3") .Values.storage.s3.serviceUrl .Values.storage.s3.existingSecret) }}
+{{- fail "minio.enabled needs storage.provider S3 and replaces storage.s3.serviceUrl and storage.s3.existingSecret: unset them" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -76,7 +86,12 @@ spec:
             - name: Rotor__Durability__Mode
               value: {{ .Values.durability | quote }}
             - name: Rotor__Storage__Provider
-              value: AzureBlob
+              value: {{ .Values.storage.provider }}
+            {{- with .Values.cluster.store }}
+            - name: Rotor__Cluster__Store
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if eq .Values.storage.provider "AzureBlob" }}
             - name: Rotor__Storage__Container
               value: {{ .Values.storage.container | quote }}
             {{- if .Values.storage.existingSecret }}
@@ -91,6 +106,44 @@ spec:
             {{- else }}
             - name: Rotor__Storage__ServiceUri
               value: {{ required "Set storage.serviceUri, storage.existingSecret or azurite.enabled" .Values.storage.serviceUri | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $s3 }}
+            - name: Rotor__Storage__Bucket
+              value: {{ .Values.storage.s3.bucket | quote }}
+            {{- with .Values.storage.s3.region }}
+            - name: Rotor__Storage__Region
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.minio.enabled }}
+            - name: Rotor__Storage__ServiceUrl
+              value: http://{{ include "rotor.fullname" . }}-minio:9000
+            - name: Rotor__Storage__ForcePathStyle
+              value: "true"
+            {{- else }}
+            {{- with .Values.storage.s3.serviceUrl }}
+            - name: Rotor__Storage__ServiceUrl
+              value: {{ . | quote }}
+            {{- end }}
+            - name: Rotor__Storage__ForcePathStyle
+              value: {{ .Values.storage.s3.forcePathStyle | quote }}
+            {{- end }}
+            {{- $keys := .Values.storage.s3.existingSecret }}
+            {{- if .Values.minio.enabled }}
+            {{- $keys = printf "%s-minio" (include "rotor.fullname" .) }}
+            {{- end }}
+            {{- with $keys }}
+            - name: Rotor__Storage__AccessKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: access-key
+            - name: Rotor__Storage__SecretKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: secret-key
+            {{- end }}
             {{- end }}
             {{- if or .Values.auth.existingSecret .Values.auth.clientToken }}
             - name: Rotor__Security__Client__Token

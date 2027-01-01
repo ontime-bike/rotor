@@ -10,6 +10,19 @@ loadtest/k8s.sh up mixed     # the mixed-queues scenario
 loadtest/k8s.sh down
 ```
 
+With `STORAGE=s3`, the nodes keep tasks and leases in S3 on a MinIO pod instead of Azurite. Run `down` before
+changing the storage.
+
+```sh
+STORAGE=s3 loadtest/k8s.sh up
+STORAGE=s3 loadtest/k8s.sh up 10m
+STORAGE=s3 loadtest/k8s.sh up mixed
+loadtest/k8s.sh down
+```
+
+MinIO keeps its objects in an emptyDir, so they are lost when its pod restarts. For a Helm install against AWS S3,
+set `storage.provider=S3` and the `storage.s3.*` values of `deploy/helm/rotor/values.yaml`.
+
 - Dashboard: http://localhost/d/rotor, Prometheus http://localhost/prometheus, gRPC localhost:8080 — all through an
   Envoy Gateway (plaintext locally, no allow-list)
 - `SCALE` shrinks a scenario's task counts, `TASKS` the default scenario's, `CONTEXT` and `NAMESPACE` the cluster
@@ -102,6 +115,41 @@ Leave out `SCALE` for the full size. The nodes and clients use the token `loadte
 
 The cluster scenario has only been run at 1%. The [sizing](#sizing) figures are for one node: a full run here also
 runs the nodes, Azurite and Envoy on the same machine, so expect it to need more.
+
+## S3 and MinIO
+
+`docker-compose.cluster.s3.yml` puts the cluster's storage and leases on S3, served by MinIO, instead of Azurite.
+Stop the other setups first and run `down -v` before switching between Azurite and S3, as both use one project name.
+
+```sh
+# Default scenario
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.s3.yml up -d --build
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.s3.yml logs -f csharp-client java-client
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.s3.yml down -v
+
+# Ten million tasks (SCALE=0.01 for 1%; leave it out for the full size)
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.s3.yml -f loadtest/docker-compose.cluster.10m.yml up -d --build
+CLUSTER=1 SCALE=0.01 loadtest/scenarios/10m.sh
+docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose.cluster.s3.yml -f loadtest/docker-compose.cluster.10m.yml down -v
+```
+
+Every flush is an object of its own, so the log takes far more disk than on Azurite: a few minutes of the default
+scenario left 0.8 GB in MinIO. The ten-million-task overlay snapshots only every 30 minutes, and the full size may
+need tens of GB (estimated, not measured). `ROTOR_FLUSH_INTERVAL_MS` (20) trades latency for fewer objects.
+
+The MinIO console is at http://localhost:9001, user `rotor`, password `loadtest-minio-secret`.
+
+To use AWS S3 instead, export these before `up`. The empty values select AWS's endpoint and its default credential
+chain; in containers that usually means setting keys:
+
+```sh
+export ROTOR_S3_SERVICE_URL= ROTOR_S3_FORCE_PATH_STYLE=false
+export ROTOR_S3_BUCKET=<bucket> ROTOR_S3_REGION=<region>
+export ROTOR_S3_ACCESS_KEY=<key id> ROTOR_S3_SECRET_KEY=<secret>
+```
+
+AWS bills every request, and a busy cluster writes up to one object per partition every 20 ms. MinIO still starts,
+unused. This path has not been run against AWS.
 
 ## Command-line tool
 

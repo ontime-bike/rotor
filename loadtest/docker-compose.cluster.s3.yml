@@ -1,0 +1,65 @@
+# The cluster on S3 storage and S3 leases instead of Azurite: MinIO by default. Use together with
+# docker-compose.cluster.yml, and optionally docker-compose.cluster.10m.yml.
+#
+# For AWS S3, see the "S3 and MinIO" section of README.md.
+
+# MinIO's own images can no longer be pulled. The made-up credentials exist only inside this MinIO.
+x-minio: &minio
+  image: cgr.dev/chainguard/minio@sha256:474964d16792c39330e2c0abbf52ed515c3e4ac0fcdec977705ee1eae4e63e60
+
+services:
+  azurite:
+    profiles: [azurite]
+
+  minio:
+    <<: *minio
+    # A named volume belongs to root, which the image's user cannot write to.
+    user: "0"
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: rotor
+      MINIO_ROOT_PASSWORD: loadtest-minio-secret
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+
+  minio-init:
+    <<: *minio
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for i in $$(seq 60); do
+          mc alias set local http://minio:9000 rotor loadtest-minio-secret >/dev/null 2>&1 &&
+            exec mc mb --ignore-existing "local/$$BUCKET"
+          sleep 1
+        done
+        echo "MinIO does not answer." >&2
+        exit 1
+    environment:
+      MC_CONFIG_DIR: /tmp/mc
+      BUCKET: ${ROTOR_S3_BUCKET:-rotor}
+    depends_on:
+      - minio
+
+  rotor:
+    environment:
+      Rotor__Storage__Provider: S3
+      Rotor__Cluster__Store: S3
+      # Each flush writes an object per partition.
+      Rotor__Durability__FlushIntervalMs: ${ROTOR_FLUSH_INTERVAL_MS:-20}
+      Rotor__Storage__Bucket: ${ROTOR_S3_BUCKET:-rotor}
+      Rotor__Storage__Region: ${ROTOR_S3_REGION:-us-east-1}
+      Rotor__Storage__ServiceUrl: ${ROTOR_S3_SERVICE_URL-http://minio:9000}
+      Rotor__Storage__ForcePathStyle: ${ROTOR_S3_FORCE_PATH_STYLE:-true}
+      Rotor__Storage__AccessKey: ${ROTOR_S3_ACCESS_KEY-rotor}
+      Rotor__Storage__SecretKey: ${ROTOR_S3_SECRET_KEY-loadtest-minio-secret}
+    depends_on: !override
+      minio-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+
+volumes:
+  minio-data:
