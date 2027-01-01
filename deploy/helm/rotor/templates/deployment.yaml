@@ -69,6 +69,8 @@ spec:
               value: Distributed
             - name: Rotor__Cluster__AdvertisedAddress
               value: http://$(POD_IP):8082
+            - name: Rotor__Cluster__LeaseDurationSeconds
+              value: {{ .Values.cluster.leaseDurationSeconds | quote }}
             - name: Rotor__PartitionCount
               value: {{ .Values.partitionCount | quote }}
             - name: Rotor__Durability__Mode

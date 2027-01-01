@@ -82,8 +82,10 @@ EOF
         extra=()
         if [ "$SCENARIO" != default ]; then
             # Snapshots rewrite every task of a partition, so take them less often than by default.
-            extra+=(--set 'extraEnv[0].name=Rotor__Storage__SnapshotIntervalOps' --set-string 'extraEnv[0].value=500000'
-                    --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string 'extraEnv[1].value=600')
+            ops=500000 seconds=600
+            [ "$SCENARIO" = 10m ] && ops=1000000 seconds=1800
+            extra+=(--set 'extraEnv[0].name=Rotor__Storage__SnapshotIntervalOps' --set-string "extraEnv[0].value=$ops"
+                    --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string "extraEnv[1].value=$seconds")
         fi
         hm upgrade --install rotor "$ROOT/deploy/helm/rotor" -n "$NAMESPACE" --create-namespace \
             -f "$ROOT/loadtest/helm/rotor-local.yaml" \

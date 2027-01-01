@@ -171,6 +171,11 @@ Envoy balances streams, not load: each client holds one `Consume` stream, so wit
 tasks are forwarded to another. The dashboard's "Dispatched by owner node" and "Sent to consumers by node" panels show
 this.
 
+The 10 million overlay, and every `k8s.sh` run, use 60 s partition leases instead of 15 s, so that a slow Azurite
+does not make nodes lose their partitions. The overlay and `k8s.sh up 10m` also take snapshots every 30 minutes or
+1,000,000 operations. A killed node's partitions then stay unserved for up to about a minute longer, and there is
+more log to replay.
+
 To try a failover, kill a replica and bring it back. Compose cannot kill a single replica, so use its container name,
 as listed by `ps`; with the 10 million overlay it starts with `rotor-loadtest-cluster-10m-`.
 
