@@ -16,6 +16,7 @@ gateway:
   enabled: true
   # Docker Desktop forwards the Gateway's LoadBalancer ports to localhost.
   grpcPort: 8080
+  exposeLocalStorage: true
 auth:
   clientToken: loadtest-client-token
   clusterToken: loadtest-cluster-token

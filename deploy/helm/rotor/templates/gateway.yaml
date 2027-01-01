@@ -5,6 +5,17 @@
 {{- $full := include "rotor.fullname" . -}}
 {{- $g := .Values.gateway -}}
 {{- $webParent := ternary "https" "http" $g.tls.enabled -}}
+{{- /* Plain HTTP to storage with made-up keys, so never on a Gateway set up to be reached from outside. */ -}}
+{{- if and $g.exposeLocalStorage (or $g.tls.enabled $g.hostname $g.azureDnsLabel) -}}
+{{- fail "gateway.exposeLocalStorage is for local clusters: unset gateway.tls.enabled, gateway.hostname and gateway.azureDnsLabel" -}}
+{{- end -}}
+{{- $storage := list -}}
+{{- if and $g.exposeLocalStorage .Values.minio.enabled -}}
+{{- $storage = concat $storage (list (dict "name" "minio" "service" "minio" "port" 9000) (dict "name" "minio-console" "service" "minio" "port" 9001)) -}}
+{{- end -}}
+{{- if and $g.exposeLocalStorage .Values.azurite.enabled -}}
+{{- $storage = append $storage (dict "name" "azurite" "service" "azurite" "port" 10000) -}}
+{{- end -}}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
@@ -87,7 +98,32 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+    {{- range $storage }}
+    - name: {{ .name }}
+      protocol: HTTP
+      port: {{ .port }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
 ---
+{{- range $storage }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $full }}-{{ .name }}
+  labels:
+    {{- include "rotor.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $full }}
+      sectionName: {{ .name }}
+  rules:
+    - backendRefs:
+        - name: {{ $full }}-{{ .service }}
+          port: {{ .port }}
+---
+{{- end }}
 {{- if $g.tls.enabled }}
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -227,6 +263,11 @@ spec:
     - group: gateway.networking.k8s.io
       kind: GRPCRoute
       name: {{ $full }}-grpc
+    {{- range $storage }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $full }}-{{ .name }}
+    {{- end }}
   authorization:
     defaultAction: Deny
     rules:

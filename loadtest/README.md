@@ -30,6 +30,16 @@ set `storage.provider=S3` and the `storage.s3.*` values of `deploy/helm/rotor/va
   here, and all tasks are lost when its pod restarts). To switch scenarios, `down` first — queued tasks
   survive in Azurite until then.
 
+The same Gateway exposes the storage, so that it can be inspected from the host:
+
+- Azurite (default): blob endpoint `http://localhost:10000/rotor`. The connection string is the made-up one in
+  `docker-compose.cluster.yml`, with `BlobEndpoint=http://localhost:10000/rotor;`.
+- MinIO (`STORAGE=s3`): S3 API `http://localhost:9000`, console http://localhost:9001, user `rotor`, password
+  `loadtest-minio-secret`.
+
+Ports 9000, 9001 and 10000 must be free. This comes from `gateway.exposeLocalStorage`, which is off by default and
+refused on a Gateway with TLS or a host name.
+
 To run the clients against a Helm deployment on AKS instead, see the [load test
 section](../deploy/README.md#load-test) of the deployment README.
 

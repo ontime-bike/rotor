@@ -135,6 +135,11 @@ EOF
         echo "Dashboard:  http://localhost/d/rotor"
         echo "Prometheus: http://localhost/prometheus"
         echo "gRPC:       localhost:8080"
+        if [ "$STORAGE" = s3 ]; then
+            echo "MinIO:      http://localhost:9000 (S3 API), http://localhost:9001 (console)"
+        elif [ -z "${ROTOR_STORAGE_CONNECTION_STRING:-}" ]; then
+            echo "Azurite:    http://localhost:10000/rotor (blob endpoint)"
+        fi
     fi
     echo "Pods:      kubectl --context $CONTEXT -n $NAMESPACE get pods"
     echo "Logs:      kubectl --context $CONTEXT -n $NAMESPACE logs -f deploy/rotor-loadtest-csharp-client"
