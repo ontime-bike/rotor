@@ -172,7 +172,7 @@ public static class RotorHost
             ? configured
             : $"{Environment.MachineName}-{Guid.NewGuid():N}";
         services.AddSingleton(new DistributedOptions { Node = new ClusterNode(nodeId, address), LeaseDuration = lease });
-        var store = cluster["Store"] ?? storage["Provider"]!;
+        var store = cluster["Store"] is { } value && !string.IsNullOrWhiteSpace(value) ? value : storage["Provider"]!;
         switch (store.ToUpperInvariant())
         {
             case "AZUREBLOB":

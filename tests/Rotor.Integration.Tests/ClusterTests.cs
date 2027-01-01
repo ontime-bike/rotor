@@ -311,6 +311,8 @@ public sealed class ClusterTests
 
     [Theory]
     [InlineData("S3", null, typeof(S3ClusterStore))]
+    [InlineData("S3", "", typeof(S3ClusterStore))]
+    [InlineData("AzureBlob", "  ", typeof(AzureBlobClusterStore))]
     [InlineData("S3", "AzureBlob", typeof(AzureBlobClusterStore))]
     [InlineData("AzureBlob", null, typeof(AzureBlobClusterStore))]
     [InlineData("AzureBlob", "s3", typeof(S3ClusterStore))]
