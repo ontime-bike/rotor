@@ -45,3 +45,16 @@ output "gateway_hostname" {
   description = "Hostname the Gateway gets from the DNS label."
   value       = "${azurerm_container_registry.rotor.name}.${var.location}.cloudapp.azure.com"
 }
+
+output "loadtest_storage_account_name" {
+  value = azurerm_storage_account.loadtest.name
+}
+
+output "loadtest_storage_container_name" {
+  value = azurerm_storage_container.loadtest.name
+}
+
+output "loadtest_storage_connection_string" {
+  value     = azurerm_storage_account.loadtest.primary_connection_string
+  sensitive = true
+}

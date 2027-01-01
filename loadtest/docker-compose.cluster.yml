@@ -12,11 +12,11 @@ x-load: &load
   RESCHEDULE_MAX_MS: ${RESCHEDULE_MAX_MS:-9000}
   PAST_RATIO: ${PAST_RATIO:-0.02}
 
-# The storage account is made up and exists only inside this Azurite.
+# The default storage account is made up and exists only inside this Azurite.
 x-rotor-env: &rotor-env
   Rotor__Cluster__Mode: Distributed
   Rotor__Storage__Provider: AzureBlob
-  Rotor__Storage__ConnectionString: DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=;BlobEndpoint=http://azurite:10000/rotor;
+  Rotor__Storage__ConnectionString: ${ROTOR_STORAGE_CONNECTION_STRING:-DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=cm90b3ItbG9hZHRlc3Qtb25seS1ub3QtYS1zZWNyZXQ=;BlobEndpoint=http://azurite:10000/rotor;}
   Rotor__Durability__Mode: ${ROTOR_DURABILITY:-CommitWindow}
   Rotor__Security__Client__Token: ${ROTOR_CLIENT_TOKEN:-loadtest-client-token}
   Rotor__Security__Cluster__Token: ${ROTOR_CLUSTER_TOKEN:-loadtest-cluster-token}

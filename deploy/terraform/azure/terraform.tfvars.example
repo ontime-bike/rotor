@@ -6,4 +6,5 @@ location        = "westeurope"
 # node_count          = 2
 # node_vm_size        = "Standard_D2s_v5"
 # storage_replication = "ZRS" # LRS where the region has no zones
+# loadtest_storage_replication = "LRS"
 # tags                = { environment = "production" }

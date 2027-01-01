@@ -41,6 +41,12 @@ variable "storage_replication" {
   default     = "ZRS"
 }
 
+variable "loadtest_storage_replication" {
+  description = "Replication of the premium load test account: LRS or ZRS."
+  type        = string
+  default     = "LRS"
+}
+
 variable "container_name" {
   type    = string
   default = "rotor"
