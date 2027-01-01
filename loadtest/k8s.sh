@@ -24,6 +24,7 @@ SCENARIO=${2:-${SCENARIO:-default}}
 SCALE=${SCALE:-1}
 AZURITE_IN_MEMORY=${AZURITE_IN_MEMORY:-false}
 TOKEN=loadtest-client-token
+SECRET_LABEL=rotor.loadtest/managed-by
 
 kc() { kubectl --context "$CONTEXT" "$@"; }
 hm() { helm --kube-context "$CONTEXT" "$@"; }
@@ -88,9 +89,15 @@ EOF
                     --set 'extraEnv[1].name=Rotor__Storage__SnapshotIntervalSeconds' --set-string "extraEnv[1].value=$seconds")
         fi
         if [ -n "${ROTOR_STORAGE_CONNECTION_STRING:-}" ]; then
+            # A Secret made by someone else is neither overwritten nor, later, deleted.
+            existing=$(kc get secret rotor-storage -n "$NAMESPACE" --ignore-not-found -o name)
+            ours=$(kc get secret -n "$NAMESPACE" -l "$SECRET_LABEL=k8s.sh" --field-selector metadata.name=rotor-storage -o name)
+            [ "$existing" = "$ours" ] ||
+                { echo "Secret rotor-storage in $NAMESPACE was not created by this script; remove or rename it." >&2; exit 1; }
             printf %s "$ROTOR_STORAGE_CONNECTION_STRING" |
                 kc create secret generic rotor-storage -n "$NAMESPACE" --from-file=connection-string=/dev/stdin \
                     --dry-run=client -o yaml |
+                kc label --local -f - "$SECRET_LABEL=k8s.sh" -o yaml |
                 kc apply -f -
             extra+=(--set azurite.enabled=false --set storage.existingSecret=rotor-storage)
         fi
@@ -128,7 +135,7 @@ down)
         echo "The local consumers are gone; seeded queues stay in Azure Storage (rotor-cli delete-queue removes them)."
     else
         hm uninstall rotor -n "$NAMESPACE" --ignore-not-found
-        kc delete secret rotor-storage -n "$NAMESPACE" --ignore-not-found
+        kc delete secret -n "$NAMESPACE" -l "$SECRET_LABEL=k8s.sh" --ignore-not-found
         created=$(kc get namespace -l rotor-loadtest/created=true --field-selector "metadata.name=$NAMESPACE" -o name)
         if [ -n "$created" ]; then
             kc delete namespace "$NAMESPACE"
