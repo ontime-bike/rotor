@@ -161,7 +161,7 @@ down)
         hm uninstall rotor -n "$NAMESPACE" --ignore-not-found
         # Nodes write their leases until they have stopped, and Helm does not remove them.
         kc wait --for=delete pod -n "$NAMESPACE" -l app.kubernetes.io/instance=rotor --timeout=90s || true
-        kc delete leases.coordination.k8s.io -n "$NAMESPACE" -l rotor.io/cluster=rotor --ignore-not-found
+        kc delete leases.coordination.k8s.io -n "$NAMESPACE" -l rotor.io/cluster=rotor --ignore-not-found || true
         kc delete secret -n "$NAMESPACE" -l "$SECRET_LABEL=k8s.sh" --ignore-not-found
         created=$(kc get namespace -l rotor-loadtest/created=true --field-selector "metadata.name=$NAMESPACE" -o name)
         if [ -n "$created" ]; then
