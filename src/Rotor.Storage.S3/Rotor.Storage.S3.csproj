@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rotor.Core\Rotor.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100.3" />
+    <!-- Loaded by the default credential chain for web identity roles (IRSA). -->
+    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.100.1" />
+  </ItemGroup>
+
+</Project>
