@@ -1,3 +1,6 @@
+using Amazon;
+using Amazon.Runtime;
+using Amazon.S3;
 using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
@@ -146,10 +149,10 @@ public static class RotorHost
         }
 
         // Failover needs storage that every node reaches and that fences off former owners.
-        if (!"AzureBlob".Equals(storage["Provider"], StringComparison.OrdinalIgnoreCase)
+        if (storage["Provider"]?.ToUpperInvariant() is not ("AZUREBLOB" or "S3")
             || options.Durability.Mode == DurabilityMode.None)
         {
-            throw new InvalidOperationException("Distributed mode requires AzureBlob storage and a durability mode.");
+            throw new InvalidOperationException("Distributed mode requires AzureBlob or S3 storage and a durability mode.");
         }
 
         return true;
@@ -169,8 +172,21 @@ public static class RotorHost
             ? configured
             : $"{Environment.MachineName}-{Guid.NewGuid():N}";
         services.AddSingleton(new DistributedOptions { Node = new ClusterNode(nodeId, address), LeaseDuration = lease });
-        services.AddSingleton<IClusterStore>(
-            p => new AzureBlobClusterStore(ClusterContainer(cluster, storage, p.GetRequiredService<TokenCredential>)));
+        var store = cluster["Store"] is { } value && !string.IsNullOrWhiteSpace(value) ? value : storage["Provider"]!;
+        switch (store.ToUpperInvariant())
+        {
+            case "AZUREBLOB":
+                services.AddSingleton<IClusterStore>(p => new AzureBlobClusterStore(
+                    ClusterContainer(cluster, storage, p.GetRequiredService<TokenCredential>)));
+                break;
+            case "S3":
+                services.AddSingleton<IClusterStore>(_ => new S3ClusterStore(
+                    S3Client(key => cluster[key] ?? storage[key]), cluster["Bucket"] ?? Bucket(storage)));
+                break;
+            default:
+                throw new InvalidOperationException($"Rotor:Cluster:Store '{store}' is not supported.");
+        }
+
         services.AddSingleton<DistributedCoordinator>();
         services.AddSingleton<IPartitionCoordinator>(p => p.GetRequiredService<DistributedCoordinator>());
         services.AddSingleton<IPartitionLocator>(p => p.GetRequiredService<DistributedCoordinator>());
@@ -211,6 +227,33 @@ public static class RotorHost
 
     private static string Container(IConfigurationSection storage) => storage["Container"] ?? "rotor";
 
+    // Without an AccessKey the AWS default credential chain applies, which covers IAM roles and IRSA.
+    private static AmazonS3Client S3Client(Func<string, string?> setting)
+    {
+        var config = new AmazonS3Config
+        {
+            ForcePathStyle = bool.TryParse(setting("ForcePathStyle"), out var pathStyle) && pathStyle
+        };
+        if (setting("ServiceUrl") is { Length: > 0 } url)
+        {
+            config.ServiceURL = url;
+            config.AuthenticationRegion = setting("Region") ?? "us-east-1";
+            // Not every S3-compatible store accepts the checksums the SDK adds by default.
+            config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED;
+            config.ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED;
+        }
+        else if (setting("Region") is { Length: > 0 } region)
+        {
+            config.RegionEndpoint = RegionEndpoint.GetBySystemName(region);
+        }
+
+        return setting("AccessKey") is { Length: > 0 } accessKey
+            ? new AmazonS3Client(new BasicAWSCredentials(accessKey, setting("SecretKey")), config)
+            : new AmazonS3Client(config);
+    }
+
+    private static string Bucket(IConfigurationSection storage) => storage["Bucket"] ?? "rotor";
+
     private static void RequireValue(IConfigurationSection section, string key, string supported)
     {
         if (section[key] is { } value && !value.Equals(supported, StringComparison.OrdinalIgnoreCase))
@@ -226,6 +269,7 @@ public static class RotorHost
             "FILESYSTEM" => new Storage.FileSystem.FileSystemStorage(storage["ConnectionString"] ?? "./data/rotor"),
             "AZUREBLOB" => new Storage.AzureBlob.AzureBlobStorage(
                 StorageContainer(storage, services.GetRequiredService<TokenCredential>)),
+            "S3" => new Storage.S3.S3Storage(S3Client(key => storage[key]), Bucket(storage)),
             var other => throw new InvalidOperationException($"Rotor:Storage:Provider '{other}' is not supported.")
         };
 }

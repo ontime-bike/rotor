@@ -128,6 +128,17 @@ Queue definitions live next to the partitions (`queues/`). WAL entries and snaps
 | **Memory** | `Rotor.Storage.Memory` | No-op | No-op | Unit tests, ephemeral dev |
 | **FileSystem** | `Rotor.Storage.FileSystem` | Append-only segment files + `Flush(flushToDisk: true)` | Atomic temp-file write + rename | Single-node dev/staging, local NVMe |
 | **Azure Blob** | `Rotor.Storage.AzureBlob` | Append Blob or batched Block Blob segments | Block Blob + atomic manifest pointer | Multi-node production with shared durable state |
+| **S3** | `Rotor.Storage.S3` | One object per flush, written with `If-None-Match: *` | Object + manifest replaced with `If-Match` | Multi-node production on AWS or an S3-compatible store |
+
+### S3 and S3-compatible stores
+
+S3 objects cannot be appended to and have no leases, so both fencing and coordination rest on conditional writes:
+
+- A partition's manifest names the owning epoch, the current snapshot and one log per opening. Each flush writes the next object of the writer's log, on condition that it does not exist.
+- A new owner replaces the manifest (`If-Match`), then writes an empty object at the next position of every older log. The former owner's next write fails with `StaleEpochException`. These seals are kept.
+- A snapshot is written first and published by replacing the manifest; the WAL objects it covers are then deleted one by one.
+- Rotor checks at startup that the store refuses a write whose condition does not hold, and does not start otherwise. Tests run against MinIO only. AWS S3 and Cloudflare R2 are untested. The S3 API of Google Cloud Storage expresses preconditions with its own headers, so it is not expected to pass the check.
+- Every flush is a billed PUT per partition, and recovery reads one object per flush since the last snapshot. A longer `FlushIntervalMs` lowers both costs.
 
 ### Durability Modes (`DurabilityMode`)
 Configured per deployment via `DurabilityOptions`:
@@ -147,7 +158,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Zero external coordination dependencies; pairs naturally with `Memory` or `FileSystem` storage for local development.
 
 ### Multi-Node Mode (`Rotor.Cluster.Distributed`)
-- **Partition leasing**: Nodes compete for leases on partitions `0..N-1` (e.g. via Azure Blob Leases when using Blob storage, or Redis/PostgreSQL leases) and rebalance to hold roughly `N / LiveNodes` partitions each.
+- **Partition leasing**: Nodes compete for leases on partitions `0..N-1`, held in the cluster store (below), and rebalance to hold roughly `N / LiveNodes` partitions each.
 - **Fencing tokens (`Epoch`)**: Every lease acquisition increments a monotonic `Epoch` for that partition. `IRotorStorage` rejects any WAL/snapshot write carrying a stale `Epoch`, preventing split-brain corruption if a paused node wakes up.
 - **Failover**: When a node dies, its leases expire; surviving nodes acquire the orphaned partitions, load each partition's latest snapshot + WAL tail from shared storage, and resume dispatching.
 - **Request routing**: Producers and consumers route by `hash(queue, taskId) % N` to the owning node (or send to any node, which forwards internally over gRPC).
@@ -160,7 +171,16 @@ Because partitions are self-contained, the core engine is identical in both mode
 - **Consumers connect to any node** on the public port, typically through one load balancer that speaks HTTP/2; nodes still reach each other directly at `AdvertisedAddress`. A partition reserves room for a queue on its own node's consumers of it first. While they have none, it also asks every other node over the internal `Relay` stream, takes the first grant and returns the others. The node holding the consumer delivers the task and forwards its acks and heartbeats to the owner, so `max_in_flight` holds per consumer stream however many nodes feed it, and nothing is leased while no node has room.
   - Consumers on the owner's node are preferred, so competing consumers on different nodes are not loaded evenly until the nearer ones are full. A new node is asked within a lease renewal interval.
   - If a relay breaks, or a consumer's node leaves, the tasks on the way are redelivered when their leases expire. Lease expiry is an absolute time, so node clocks must be synchronized.
-- Distributed mode requires `AzureBlob` storage and a durability mode other than `None`.
+- Distributed mode requires `AzureBlob` or `S3` storage and a durability mode other than `None`.
+
+### Cluster store (`IClusterStore`)
+
+The node registry and partition leases sit behind `IClusterStore`, chosen by `Rotor:Cluster:Store` independently of the storage provider, which is the default. It needs no orchestrator, so nodes can run on VMs or containers anywhere they reach the store and each other.
+
+- **`AzureBlob`**: blob leases, which the service expires.
+- **`S3`**: one object per partition (owner, epoch, time to live), acquired and renewed with conditional writes. A lease has expired when the object has not been rewritten for its time to live plus a second, by the store's clock.
+
+A Kubernetes implementation (`Lease` objects) is planned and not implemented.
 
 ---
 
@@ -195,6 +215,7 @@ Rotor.sln
 │   ├── Rotor.Storage.Memory/       # In-memory IRotorStorage
 │   ├── Rotor.Storage.FileSystem/   # Local disk WAL + snapshots
 │   ├── Rotor.Storage.AzureBlob/    # Azure Blob WAL + snapshots
+│   ├── Rotor.Storage.S3/           # S3-compatible WAL + snapshots
 │   ├── Rotor.Cluster.SingleNode/   # Local static partition ownership
 │   ├── Rotor.Cluster.Distributed/  # Lease-based multi-node coordinator + fencing
 │   ├── Rotor.Transport.RabbitMq/   # RabbitMQ dispatcher & reschedule consumer
@@ -219,6 +240,7 @@ Rotor.sln
     "Cluster": {
       "Mode": "SingleNode", // "SingleNode" | "Distributed"
       // Distributed only:
+      "Store": "", // "AzureBlob" | "S3"; the storage provider when omitted
       "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use; machine name and internal port when omitted
       "NodeId": "", // generated when empty
       "LeaseDurationSeconds": 15, // 15 to 60
@@ -226,10 +248,17 @@ Rotor.sln
       "ServiceUri": "" // the same, without keys; defaults to the storage account
     },
     "Storage": {
-      "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob"
+      "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob" | "S3"
       "ConnectionString": "./data/rotor", // a directory, or an Azure Storage connection string
       "ServiceUri": "", // AzureBlob without keys: https://<account>.blob.core.windows.net; replaces ConnectionString
       "Container": "rotor", // AzureBlob only
+      // S3 only (ConnectionString is ignored):
+      "Bucket": "rotor", // created when missing, if permitted
+      "Region": "", // from the AWS environment when omitted
+      "ServiceUrl": "", // S3-compatible stores: http://minio:9000
+      "ForcePathStyle": false, // true for MinIO
+      "AccessKey": "", // with SecretKey; the AWS default credential chain (IAM role, IRSA) when omitted
+      "SecretKey": "",
       "SnapshotIntervalOps": 50000,
       "SnapshotIntervalSeconds": 60
     },
@@ -250,6 +279,10 @@ Rotor.sln
 ### Azure identity
 
 With a `ServiceUri`, Rotor authenticates to Blob Storage with `DefaultAzureCredential` (workload identity on AKS, managed identity, or a developer's `az login`) and needs no key. The identity needs `Storage Blob Data Contributor` on the container. `Cluster:ConnectionString`, then `Cluster:ServiceUri`, override the storage settings for leases. See `deploy/README.md`.
+
+### S3 credentials
+
+An S3 cluster store reads `ServiceUrl`, `Region`, `AccessKey`, `SecretKey`, `ForcePathStyle` and `Bucket` from `Rotor:Cluster`, each falling back to `Rotor:Storage`. The identity needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket, and `s3:CreateBucket` only if Rotor is to create it.
 
 ### Security
 

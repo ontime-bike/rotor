@@ -4,6 +4,7 @@ using Rotor.Cluster.Distributed;
 using Rotor.Core;
 using Rotor.Core.Cluster;
 using Rotor.Core.Storage;
+using Rotor.Storage.S3;
 using Rotor.Transport.Grpc.V1;
 
 namespace Rotor.Integration.Tests;
@@ -256,6 +257,77 @@ public sealed class ClusterTests
         await EventuallyAsync(() => b.Node.OwnedPartitions.Count == Partitions);
 
         Assert.Equal("payload", System.Text.Encoding.UTF8.GetString((await b.Node.GetAsync("a"))!.Payload.Span));
+    }
+
+    [MinioFact]
+    public async Task PartitionsFailOverThroughTheS3ClusterStore()
+    {
+        var bucket = $"test-{Guid.NewGuid():N}";
+        var storage = new S3Storage(Minio.Client(), bucket);
+        var link = new CuttableClusterStore(new S3ClusterStore(Minio.Client(), bucket));
+        await using var a = await StartNodeAsync("a", new S3ClusterStore(Minio.Client(), bucket), storage);
+        await using var b = await StartNodeAsync("b", link, storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == 2 && b.Node.OwnedPartitions.Count == 2);
+        var id = Enumerable.Range(0, 100).Select(i => $"task-{i}").First(b.Node.Owns);
+        await b.EnqueueAsync(id, "payload", DateTimeOffset.UtcNow.AddHours(1));
+
+        link.IsCut = true;
+
+        await EventuallyAsync(() => b.Node.OwnedPartitions.Count == 0 && a.Node.OwnedPartitions.Count == Partitions);
+        Assert.Equal(TaskState.Scheduled, (await a.Node.GetAsync(id))!.State);
+    }
+
+    [MinioFact]
+    public async Task HostsShareS3StorageAndHandOver()
+    {
+        string[] settings =
+        [
+            "--Rotor:Cluster:Mode=Distributed",
+            "--Rotor:Cluster:LeaseDurationSeconds=15",
+            "--Rotor:Storage:Provider=S3",
+            .. Minio.Settings("Rotor:Storage", $"test-{Guid.NewGuid():N}")
+        ];
+        async Task<TestHost> StartAsync()
+        {
+            var address = $"http://127.0.0.1:{TestHost.FreePort()}";
+            return await TestHost.StartAsync(
+            [
+                .. settings,
+                $"--Kestrel:Endpoints:Internal:Url={address}",
+                $"--Rotor:Cluster:AdvertisedAddress={address}"
+            ]);
+        }
+
+        var a = await StartAsync();
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        await a.EnqueueAsync("a", "payload", DateTimeOffset.UtcNow.AddHours(1));
+        await using var b = await StartAsync();
+
+        await a.DisposeAsync();
+        await EventuallyAsync(() => b.Node.OwnedPartitions.Count == Partitions);
+
+        Assert.Equal("payload", System.Text.Encoding.UTF8.GetString((await b.Node.GetAsync("a"))!.Payload.Span));
+    }
+
+    [Theory]
+    [InlineData("S3", null, typeof(S3ClusterStore))]
+    [InlineData("S3", "", typeof(S3ClusterStore))]
+    [InlineData("AzureBlob", "  ", typeof(AzureBlobClusterStore))]
+    [InlineData("S3", "AzureBlob", typeof(AzureBlobClusterStore))]
+    [InlineData("AzureBlob", null, typeof(AzureBlobClusterStore))]
+    [InlineData("AzureBlob", "s3", typeof(S3ClusterStore))]
+    public async Task TheClusterStoreDefaultsToTheStorageProvider(string storage, string? store, Type expected)
+    {
+        await using var app = Rotor.Host.RotorHost.Build(
+        [
+            "--Rotor:Cluster:Mode=Distributed",
+            $"--Rotor:Storage:Provider={storage}",
+            "--Rotor:Storage:Region=eu-west-1",
+            "--Rotor:Cluster:ConnectionString=UseDevelopmentStorage=true",
+            .. store is null ? Array.Empty<string>() : [$"--Rotor:Cluster:Store={store}"]
+        ]);
+
+        Assert.IsType(expected, app.Services.GetRequiredService<IClusterStore>());
     }
 
     private async Task<TestHost> StartNodeAsync(

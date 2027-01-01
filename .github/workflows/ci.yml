@@ -25,6 +25,14 @@ jobs:
             mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
           curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000
           echo "ROTOR_TEST_AZURITE=DefaultEndpointsProtocol=http;AccountName=rotor;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/rotor;" >> "$GITHUB_ENV"
+      # Likewise ROTOR_TEST_MINIO and the S3 tests.
+      - name: Start MinIO
+        run: |
+          secret=$(openssl rand -hex 20)
+          docker run -d -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=rotor -e MINIO_ROOT_PASSWORD="$secret" \
+            cgr.dev/chainguard/minio@sha256:474964d16792c39330e2c0abbf52ed515c3e4ac0fcdec977705ee1eae4e63e60 server /data
+          curl --silent --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/ready
+          echo "ROTOR_TEST_MINIO=http://rotor:$secret@127.0.0.1:9000" >> "$GITHUB_ENV"
       - run: dotnet build -c Release
       - run: dotnet test -c Release --no-build
 

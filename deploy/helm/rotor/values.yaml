@@ -18,6 +18,8 @@ cluster:
   # How long a node owns a partition without renewing, 15 to 60. A longer lease rides out slow storage, but the
   # partitions of a node that dies stay unserved for longer.
   leaseDurationSeconds: 15
+  # Where leases are kept, AzureBlob or S3. Empty follows storage.provider.
+  store: ""
 
 # An Azurite emulator as the storage, for trying the chart out without Azure. Not for production.
 azurite:
@@ -30,13 +32,33 @@ azurite:
   extentMemoryLimitMB: 6144
   resources: {}
 
-# Set one of serviceUri and existingSecret.
+# A MinIO server as the S3 storage, for trying the chart out without a cloud. Needs storage.provider S3. Keeps
+# objects in an emptyDir, so everything is lost with the pod. Not for production.
+minio:
+  enabled: false
+  image: cgr.dev/chainguard/minio@sha256:474964d16792c39330e2c0abbf52ed515c3e4ac0fcdec977705ee1eae4e63e60
+  accessKey: rotor
+  secretKey: ""
+  resources: {}
+
 storage:
+  # AzureBlob or S3
+  provider: AzureBlob
+  # AzureBlob: set one of serviceUri and existingSecret.
   # https://<account>.blob.core.windows.net, authenticated by the pod's identity.
   serviceUri: ""
   container: rotor
   # A Secret whose connection-string key holds an Azure Storage connection string.
   existingSecret: ""
+  s3:
+    bucket: rotor
+    region: ""
+    # For S3-compatible stores; empty for AWS S3.
+    serviceUrl: ""
+    forcePathStyle: false
+    # A Secret with the keys access-key and secret-key. Empty uses the AWS default credential chain, such as IRSA
+    # through serviceAccount.annotations.
+    existingSecret: ""
 
 auth:
   # A Secret with the keys client-token and cluster-token.

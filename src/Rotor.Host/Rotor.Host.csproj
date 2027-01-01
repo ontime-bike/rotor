@@ -14,6 +14,7 @@
     <ProjectReference Include="..\Rotor.Cluster.SingleNode\Rotor.Cluster.SingleNode.csproj" />
     <ProjectReference Include="..\Rotor.Storage.FileSystem\Rotor.Storage.FileSystem.csproj" />
     <ProjectReference Include="..\Rotor.Storage.Memory\Rotor.Storage.Memory.csproj" />
+    <ProjectReference Include="..\Rotor.Storage.S3\Rotor.Storage.S3.csproj" />
     <ProjectReference Include="..\Rotor.Transport.Grpc\Rotor.Transport.Grpc.csproj" />
   </ItemGroup>
 
