@@ -2,14 +2,16 @@
 # the tasks with CLUSTER=1 scenarios/10m.sh.
 name: rotor-loadtest-cluster-10m
 
-# Snapshots rewrite every task of a partition, so take them less often than by default.
-x-snapshots: &snapshots
-  Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-500000}
-  Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-600}
+# Snapshots rewrite every task of a partition, so take them less often than by default. Azurite can stall long
+# enough during them for a 15 s partition lease to expire, so leases are longer too.
+x-rotor: &rotor
+  Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-1000000}
+  Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-1800}
+  Rotor__Cluster__LeaseDurationSeconds: ${LEASE_DURATION_SECONDS:-60}
 
 services:
   rotor:
-    environment: *snapshots
+    environment: *rotor
     # Recovering millions of tasks after a restart takes a while.
     healthcheck:
       start_period: 10m

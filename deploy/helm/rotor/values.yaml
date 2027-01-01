@@ -14,6 +14,11 @@ partitionCount: 64
 # CommitWindow or Immediate
 durability: CommitWindow
 
+cluster:
+  # How long a node owns a partition without renewing, 15 to 60. A longer lease rides out slow storage, but the
+  # partitions of a node that dies stay unserved for longer.
+  leaseDurationSeconds: 15
+
 # An Azurite emulator as the storage, for trying the chart out without Azure. Not for production.
 azurite:
   enabled: false

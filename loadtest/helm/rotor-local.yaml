@@ -4,6 +4,9 @@ image:
   pullPolicy: IfNotPresent
 azurite:
   enabled: true
+cluster:
+  # Azurite can stall long enough during snapshots for a 15 s lease to expire.
+  leaseDurationSeconds: 60
 monitoring:
   enabled: true
 gateway:
