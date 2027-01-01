@@ -20,6 +20,21 @@ STORAGE=s3 loadtest/k8s.sh up mixed
 loadtest/k8s.sh down
 ```
 
+With `CLUSTER_STORE=kubernetes`, partition ownership is kept in `Lease` objects in the namespace instead of in the
+storage, which still holds the tasks. It combines with any storage, and `down` deletes the leases. Run `down` before
+changing it too: a running cluster cannot change its lease store.
+
+```sh
+CLUSTER_STORE=kubernetes loadtest/k8s.sh up 10m                 # Azurite
+CLUSTER_STORE=kubernetes STORAGE=s3 loadtest/k8s.sh up 10m      # MinIO
+ROTOR_STORAGE_CONNECTION_STRING='...' CLUSTER_STORE=kubernetes loadtest/k8s.sh up 10m   # Azure Storage
+kubectl --context docker-desktop -n rotor get leases -l rotor.io/cluster=rotor
+loadtest/k8s.sh down
+```
+
+An Azure Storage account outlives `down`, and once used with `CLUSTER_STORE=kubernetes` its container no longer works
+with blob leases: keep the setting, or empty the container.
+
 MinIO keeps its objects in an emptyDir, so they are lost when its pod restarts. For a Helm install against AWS S3,
 set `storage.provider=S3` and the `storage.s3.*` values of `deploy/helm/rotor/values.yaml`.
 

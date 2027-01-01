@@ -9,7 +9,8 @@
 # seed Job, and the namespace if 'up' created it. To switch scenarios, run 'down' first: queues survive in Azurite until then. Azurite stores
 # blobs on disk (AZURITE_IN_MEMORY=true keeps them in memory and loses them on restart — slower in the local
 # test). STORAGE=s3 uses S3 storage and S3 leases on MinIO instead, which is lost when its pod restarts.
-# ROTOR_STORAGE_CONNECTION_STRING uses that Azure Storage account instead of Azurite. CONTEXT (docker-desktop), NAMESPACE (rotor), SCALE and TASKS override the defaults.
+# ROTOR_STORAGE_CONNECTION_STRING uses that Azure Storage account instead of Azurite. CLUSTER_STORE=kubernetes keeps
+# the partition leases in Kubernetes Lease objects instead of in the storage; 'down' deletes them. CONTEXT (docker-desktop), NAMESPACE (rotor), SCALE and TASKS override the defaults.
 #
 # TARGET=aks instead runs only the consumers here, against the AKS deployment through its Gateway: it reads
 # the hostname from the AKS release's Gateway and the client token from its rotor-auth Secret
@@ -25,6 +26,7 @@ SCENARIO=${2:-${SCENARIO:-default}}
 SCALE=${SCALE:-1}
 AZURITE_IN_MEMORY=${AZURITE_IN_MEMORY:-false}
 STORAGE=${STORAGE:-azurite}
+CLUSTER_STORE=${CLUSTER_STORE:-}
 TOKEN=loadtest-client-token
 SECRET_LABEL=rotor.loadtest/managed-by
 
@@ -50,6 +52,9 @@ up)
             { echo "STORAGE=s3 does not use ROTOR_STORAGE_CONNECTION_STRING; unset it." >&2; exit 1; } ;;
     *)
         echo "Unknown STORAGE '$STORAGE' (azurite|s3)" >&2; exit 1 ;;
+    esac
+    case "$CLUSTER_STORE" in "" | kubernetes) ;; *)
+        echo "Unknown CLUSTER_STORE '$CLUSTER_STORE' (kubernetes, or unset to follow the storage)" >&2; exit 1 ;;
     esac
     csharp=$(build rotor-loadtest-csharp loadtest/Dockerfile.csharp-client)
     java=$(build rotor-loadtest-java loadtest/Dockerfile.java-client)
@@ -113,6 +118,8 @@ EOF
                 kc apply -f -
             extra+=(--set azurite.enabled=false --set storage.existingSecret=rotor-storage)
         fi
+        # Last, to win over the cluster store that goes with the storage.
+        [ "$CLUSTER_STORE" != kubernetes ] || extra+=(--set cluster.store=Kubernetes)
         hm upgrade --install rotor "$ROOT/deploy/helm/rotor" -n "$NAMESPACE" --create-namespace \
             -f "$ROOT/loadtest/helm/rotor-local.yaml" \
             --set "image.tag=${rotor#*:}" --set "azurite.inMemory=$AZURITE_IN_MEMORY" \
@@ -152,6 +159,9 @@ down)
         echo "The local consumers are gone; seeded queues stay in Azure Storage (rotor-cli delete-queue removes them)."
     else
         hm uninstall rotor -n "$NAMESPACE" --ignore-not-found
+        # Nodes write their leases until they have stopped, and Helm does not remove them.
+        kc wait --for=delete pod -n "$NAMESPACE" -l app.kubernetes.io/instance=rotor --timeout=90s || true
+        kc delete leases.coordination.k8s.io -n "$NAMESPACE" -l rotor.io/cluster=rotor --ignore-not-found
         kc delete secret -n "$NAMESPACE" -l "$SECRET_LABEL=k8s.sh" --ignore-not-found
         created=$(kc get namespace -l rotor-loadtest/created=true --field-selector "metadata.name=$NAMESPACE" -o name)
         if [ -n "$created" ]; then
