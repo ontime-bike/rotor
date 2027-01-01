@@ -295,6 +295,15 @@
             "type": "prometheus",
             "uid": "prometheus"
           }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(rotor_dispatch_lag_ms_sum[30s])) / sum(rate(rotor_dispatch_lag_ms_count[30s]))",
+          "legendFormat": "mean",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
         }
       ]
     },
