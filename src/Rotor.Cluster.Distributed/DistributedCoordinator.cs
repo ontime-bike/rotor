@@ -33,6 +33,7 @@ public sealed class DistributedCoordinator(
     private readonly ConcurrentDictionary<int, Held> _opening = new();
     private readonly ConcurrentDictionary<Task, bool> _closing = new();
     private volatile TaskCompletionSource _recovered = new();
+    private int _nextPartition;
     private volatile IReadOnlyDictionary<int, ClusterNode> _owners = new Dictionary<int, ClusterNode>();
     private volatile IReadOnlyList<string> _peers = [];
 
@@ -220,10 +221,14 @@ public sealed class DistributedCoordinator(
         }
 
         await RefreshAsync(cancellationToken);
-        for (var partitionId = 0;
-            partitionId < partitionCount && _held.Count < share && _opening.Count < options.MaxConcurrentRecoveries;
-            partitionId++)
+
+        // Resumes after the last one tried, so that partitions that keep failing do not take every recovery slot.
+        var first = _nextPartition;
+        for (var i = 0;
+            i < partitionCount && _held.Count < share && _opening.Count < options.MaxConcurrentRecoveries;
+            i++)
         {
+            var partitionId = (first + i) % partitionCount;
             if (_held.ContainsKey(partitionId) || _opening.ContainsKey(partitionId) || _owners.ContainsKey(partitionId))
             {
                 continue;
@@ -236,6 +241,7 @@ public sealed class DistributedCoordinator(
                 continue;
             }
 
+            _nextPartition = (partitionId + 1) % partitionCount;
             var held = new Held(lease, started);
             _held[partitionId] = held;
             _opening[partitionId] = held;

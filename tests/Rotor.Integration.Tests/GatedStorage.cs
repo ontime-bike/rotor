@@ -3,7 +3,7 @@ using Rotor.Core.Storage;
 
 namespace Rotor.Integration.Tests;
 
-/// <summary>Holds back partition opens, WAL appends or partition closes until released, or fails an append.</summary>
+/// <summary>Holds back partition opens, WAL appends or partition closes until released, or fails them.</summary>
 internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
 {
     public TaskCompletionSource? OpenGate { get; set; }
@@ -11,6 +11,8 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
     private int _opens;
 
     public int Opens => _opens;
+
+    public int? UnopenablePartition { get; init; }
 
     public volatile bool FailNextAppend;
 
@@ -37,6 +39,11 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
         int partitionId, long epoch, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _opens);
+        if (partitionId == UnopenablePartition)
+        {
+            throw new IOException("The partition cannot be opened.");
+        }
+
         if (OpenGate is { } gate)
         {
             await gate.Task.WaitAsync(cancellationToken);

@@ -177,6 +177,15 @@ public sealed class ClusterTests
     }
 
     [Fact]
+    public async Task APartitionThatCannotBeOpenedDoesNotStarveTheOthers()
+    {
+        var storage = new GatedStorage(_storage) { UnopenablePartition = 0 };
+        await using var a = await StartNodeAsync("a", storage: storage, recoveries: 1);
+
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Order().SequenceEqual(Enumerable.Range(1, Partitions - 1)));
+    }
+
+    [Fact]
     public async Task ANodeStoppedWhileRecoveringReleasesItsLeases()
     {
         var storage = new GatedStorage(_storage) { OpenGate = new TaskCompletionSource() };
