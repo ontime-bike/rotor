@@ -27,6 +27,16 @@ public static class RotorMetrics
     internal static readonly Histogram<double> WalBatchSize = Histogram(
         "rotor.wal.batch_size", [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500]);
 
+    internal static readonly Counter<long> Snapshots = Meter.CreateCounter<long>("rotor.snapshots");
+
+    internal static readonly Histogram<double> SnapshotDuration = Histogram(
+        "rotor.snapshot.duration_ms", [50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000]);
+
+    internal static readonly Histogram<double> SnapshotSize = Histogram(
+        "rotor.snapshot.size_bytes",
+        [1024, 16_384, 262_144, 1_048_576, 4_194_304, 8_388_608, 16_777_216, 33_554_432, 67_108_864,
+            134_217_728, 268_435_456, 1_073_741_824]);
+
     internal static readonly Histogram<double> RecoveryDuration = Histogram(
         "rotor.partition.recovery_duration_ms",
         [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120_000, 300_000, 600_000]);
@@ -64,6 +74,9 @@ public static class RotorMetrics
         LeaseOperations.Add(1, new("op", operation), new("result", result));
         LeaseOperationDuration.Record(duration.TotalMilliseconds, new KeyValuePair<string, object?>("op", operation));
     }
+
+    internal static void CountSnapshot(string reason, bool ok, long count = 1) =>
+        Snapshots.Add(count, new("reason", reason), new("result", ok ? "ok" : "error"));
 
     public static KeyValuePair<string, object?> QueueTag(string queue) => new("queue", queue);
 

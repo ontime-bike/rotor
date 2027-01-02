@@ -12,6 +12,8 @@ namespace Rotor.Core.Engine;
 /// </summary>
 public sealed class PartitionEngine : IAsyncDisposable
 {
+    private const string PeriodicSnapshot = "periodic";
+    private const string CloseSnapshot = "close";
     private const int MaxWaitMs = 1000;
 
     private readonly int _partitionId;
@@ -115,6 +117,13 @@ public sealed class PartitionEngine : IAsyncDisposable
             }
 
             throw;
+        }
+
+        // A series that starts at zero lets its first snapshot show as an increase.
+        foreach (var reason in (string[])[PeriodicSnapshot, CloseSnapshot])
+        {
+            RotorMetrics.CountSnapshot(reason, ok: true, count: 0);
+            RotorMetrics.CountSnapshot(reason, ok: false, count: 0);
         }
 
         engine._lastSnapshotAt = engine.Now;
@@ -790,13 +799,47 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
 
         await FlushAsync();
-        await _storage.WriteSnapshotAsync(EncodeSnapshotAsync, CancellationToken.None);
+        try
+        {
+            await WriteSnapshotAsync(PeriodicSnapshot, CancellationToken.None);
+        }
+        catch
+        {
+            RotorMetrics.CountSnapshot(PeriodicSnapshot, ok: false);
+            throw;
+        }
+
         _opsSinceSnapshot = 0;
         _lastSnapshotAt = now;
     }
 
-    private ValueTask EncodeSnapshotAsync(Stream destination, CancellationToken cancellationToken) =>
-        SnapshotCodec.WriteAsync(destination, _sequence, _deletedVersion, _tasks.Values, cancellationToken);
+    // Failures are counted by the caller, which also sees the ones that happen before or despite the write.
+    private async Task WriteSnapshotAsync(string reason, CancellationToken cancellationToken)
+    {
+        var started = _time.GetTimestamp();
+        var size = 0L;
+        var reasonTag = new KeyValuePair<string, object?>("reason", reason);
+        var result = "error";
+        try
+        {
+            // Also abandons a backend that does not observe the token; fencing covers what it still writes.
+            await _storage!
+                .WriteSnapshotAsync(
+                    (destination, token) => SnapshotCodec.WriteAsync(
+                        destination, _sequence, _deletedVersion, _tasks.Values, token, bytes => size += bytes),
+                    cancellationToken)
+                .AsTask()
+                .WaitAsync(cancellationToken);
+            result = "ok";
+            RotorMetrics.SnapshotSize.Record(size, reasonTag);
+            RotorMetrics.CountSnapshot(reason, ok: true);
+        }
+        finally
+        {
+            RotorMetrics.SnapshotDuration.Record(
+                _time.GetElapsedTime(started).TotalMilliseconds, reasonTag, new("result", result));
+        }
+    }
 
     // A failure only means that the next owner replays the WAL, which is already durable.
     private async ValueTask SnapshotOnCloseAsync()
@@ -814,11 +857,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget);
                 deadline.CancelAfter(TimeSpan.FromSeconds(_options.SnapshotOnCloseTimeoutSeconds));
 
-                // Also abandons a backend that does not observe the token; fencing covers what it still writes.
-                await _storage
-                    .WriteSnapshotAsync(EncodeSnapshotAsync, deadline.Token)
-                    .AsTask()
-                    .WaitAsync(deadline.Token);
+                await WriteSnapshotAsync(CloseSnapshot, deadline.Token);
             }
             finally
             {
@@ -827,6 +866,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            RotorMetrics.CountSnapshot(CloseSnapshot, ok: false);
             _logger.LogWarning(exception, "Partition {PartitionId} closed without a snapshot", _partitionId);
         }
     }
