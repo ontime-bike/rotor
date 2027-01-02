@@ -60,17 +60,20 @@ public class DurabilityAndRecoveryTests
 
     [Theory]
     [InlineData(DurabilityMode.Immediate, 50_000)]
+    [InlineData(DurabilityMode.Immediate, 50_000, false)]
+    [InlineData(DurabilityMode.CommitWindow, 50_000, false)]
     [InlineData(DurabilityMode.Immediate, 1)]
     [InlineData(DurabilityMode.Immediate, 3)]
     [InlineData(DurabilityMode.CommitWindow, 50_000)]
     [InlineData(DurabilityMode.CommitWindow, 3)]
-    public async Task StateSurvivesRestart(DurabilityMode mode, int snapshotOps)
+    public async Task StateSurvivesRestart(DurabilityMode mode, int snapshotOps, bool snapshotOnClose = true)
     {
         using var directory = new TempDirectory();
         var clock = TestNode.Clock();
         var options = TestNode.Options(mode, snapshotOps);
         var dispatcher = new RecordingDispatcher();
-        await using (var node = await TestNode.StartAsync(directory.Path, dispatcher, clock, options))
+        var storage = new FaultyStorage(new FileSystemStorage(directory.Path)) { FailSnapshots = !snapshotOnClose };
+        await using (var node = await TestNode.StartAsync(storage, dispatcher, clock, options))
         {
             await node.EnqueueAsync("rescheduled", new byte[] { 1 }, TestNode.Start);
             await dispatcher.NextAsync();
@@ -137,6 +140,55 @@ public class DurabilityAndRecoveryTests
         await Assert.ThrowsAsync<PartitionFaultedException>(() => node.GetAsync("a"));
         await Assert.ThrowsAsync<PartitionFaultedException>(async () => await node.DisposeAsync());
         Assert.True(dispatcher.IsEmpty);
+        Assert.Equal(0, storage.Snapshots);
+    }
+
+    [Theory]
+    [InlineData(DurabilityMode.Immediate)]
+    [InlineData(DurabilityMode.CommitWindow)]
+    public async Task ClosingLeavesASnapshotAndNoWalToReplay(DurabilityMode mode)
+    {
+        using var directory = new TempDirectory();
+        var storage = new FaultyStorage(new FileSystemStorage(directory.Path));
+        var options = TestNode.Options(mode);
+        var clock = TestNode.Clock();
+        await using (var node = await TestNode.StartAsync(storage, new RecordingDispatcher(), clock, options))
+        {
+            await node.EnqueueAsync("a", default, TestNode.Start + Hour);
+        }
+
+        Assert.Equal(1, storage.Snapshots);
+        Assert.Empty(Directory.EnumerateFiles(directory.Path, "wal-*.log", SearchOption.AllDirectories));
+
+        await using (var node = await TestNode.StartAsync(storage, new RecordingDispatcher(), clock, options))
+        {
+            Assert.NotNull(await node.GetAsync("a"));
+        }
+
+        // Nothing changed since, so there is nothing to write.
+        Assert.Equal(1, storage.Snapshots);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ASnapshotThatFailsOrHangsDoesNotStopTheClose(bool fails, bool hangs)
+    {
+        using var directory = new TempDirectory();
+        var storage = new FaultyStorage(new FileSystemStorage(directory.Path))
+        {
+            FailSnapshots = fails,
+            HangSnapshots = hangs
+        };
+        var node = await TestNode.StartAsync(storage, new RecordingDispatcher(), TestNode.Clock(), TestNode.Options());
+        await node.EnqueueAsync("a", default, TestNode.Start + Hour);
+        node.LimitSnapshotsOnClose(TimeSpan.FromMilliseconds(200));
+
+        await node.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        await using var restarted = await TestNode.StartAsync(
+            directory.Path, new RecordingDispatcher(), TestNode.Clock(), TestNode.Options());
+        Assert.NotNull(await restarted.GetAsync("a"));
     }
 
     [Fact]
@@ -145,7 +197,9 @@ public class DurabilityAndRecoveryTests
         using var directory = new TempDirectory();
         var clock = TestNode.Clock();
         var options = TestNode.Options();
-        await using (var node = await TestNode.StartAsync(directory.Path, new RecordingDispatcher(), clock, options))
+        // Without the snapshot on close, as after a crash.
+        var crashing = new FaultyStorage(new FileSystemStorage(directory.Path)) { FailSnapshots = true };
+        await using (var node = await TestNode.StartAsync(crashing, new RecordingDispatcher(), clock, options))
         {
             await node.EnqueueAsync("a", default, TestNode.Start + Hour);
         }
@@ -156,7 +210,7 @@ public class DurabilityAndRecoveryTests
             stream.Write([200, 0, 0, 0, 1, 2, 3]);
         }
 
-        await using (var node = await TestNode.StartAsync(directory.Path, new RecordingDispatcher(), clock, options))
+        await using (var node = await TestNode.StartAsync(crashing, new RecordingDispatcher(), clock, options))
         {
             await node.EnqueueAsync("b", default, TestNode.Start + Hour);
         }

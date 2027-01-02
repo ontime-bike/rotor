@@ -12,6 +12,8 @@ public sealed class RotorOptions
     public int ChannelCapacity { get; init; } = 10_000;
     public int SnapshotIntervalOps { get; init; } = 50_000;
     public int SnapshotIntervalSeconds { get; init; } = 60;
+    /// <summary>The longest a partition being closed spends writing its snapshot.</summary>
+    public int SnapshotOnCloseTimeoutSeconds { get; init; } = 10;
     public DurabilityOptions Durability { get; init; } = new();
 
     public void Validate()
@@ -24,6 +26,7 @@ public sealed class RotorOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ChannelCapacity);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SnapshotIntervalOps);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SnapshotIntervalSeconds);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SnapshotOnCloseTimeoutSeconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Durability.FlushIntervalMs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Durability.MaxBatchSize);
     }

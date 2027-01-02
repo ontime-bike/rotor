@@ -177,7 +177,7 @@ public sealed class DistributedCoordinator(
                     held.Cancellation.Cancel();
 
                     // Not awaited: closing may hang on unreachable storage, and the other leases need renewing.
-                    Track(CloseAsync(host, partitionId));
+                    Track(CloseAsync(host, partitionId, snapshot: false));
                 }
             }
         }));
@@ -197,7 +197,7 @@ public sealed class DistributedCoordinator(
 
         async Task CloseAndReleaseAsync(IPartitionHost host, int partitionId, Held held)
         {
-            await CloseAsync(host, partitionId);
+            await CloseAsync(host, partitionId, snapshot: false);
             await ReleaseAsync(partitionId, held);
         }
     }
@@ -262,7 +262,7 @@ public sealed class DistributedCoordinator(
             // The lease may have been lost while recovering.
             if (!_held.TryGetValue(partitionId, out var current) || current != held)
             {
-                await CloseAsync(host, partitionId);
+                await CloseAsync(host, partitionId, snapshot: false);
             }
         }
         catch (OperationCanceledException) when (held.Cancellation.IsCancellationRequested)
@@ -300,7 +300,7 @@ public sealed class DistributedCoordinator(
         await held.Opened.Task;
 
         // Released only once closed, so that the next owner reads a complete WAL.
-        await CloseAsync(host, partitionId);
+        await CloseAsync(host, partitionId, snapshot: true);
         if (_held.TryRemove(new KeyValuePair<int, Held>(partitionId, held)))
         {
             await ReleaseAsync(partitionId, held);
@@ -319,11 +319,11 @@ public sealed class DistributedCoordinator(
         }
     }
 
-    private async Task CloseAsync(IPartitionHost host, int partitionId)
+    private async Task CloseAsync(IPartitionHost host, int partitionId, bool snapshot)
     {
         try
         {
-            await host.ClosePartitionAsync(partitionId);
+            await host.ClosePartitionAsync(partitionId, snapshot);
         }
         catch (Exception exception)
         {

@@ -168,6 +168,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Nodes rebalance every `RebalanceIntervalSeconds` and recover at most `MaxConcurrentRecoveries` partitions at a time, leasing each only when its recovery can start. Leases are renewed apart from this.
 - A faulted partition is closed and released, and then reopened under a new epoch.
 - A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests.
+- A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout for all of them.
 - Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole, and writing a snapshot buffers it.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
@@ -267,7 +268,8 @@ Rotor.sln
       "AccessKey": "", // with SecretKey; the AWS default credential chain (IAM role, IRSA) when omitted
       "SecretKey": "",
       "SnapshotIntervalOps": 50000,
-      "SnapshotIntervalSeconds": 60
+      "SnapshotIntervalSeconds": 60,
+      "SnapshotOnCloseTimeoutSeconds": 10
     },
     "Durability": {
       "Mode": "CommitWindow", // "None" | "Immediate" | "CommitWindow"

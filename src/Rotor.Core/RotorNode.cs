@@ -14,6 +14,10 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
     private readonly ConcurrentDictionary<int, PartitionEngine> _partitions = new();
     private readonly Func<PartitionAssignment, CancellationToken, Task<PartitionEngine>> _start;
     private readonly CancellationTokenSource _stopping = new();
+
+    // Not disposed, because a partition may still be closing when the node is.
+    private readonly SemaphoreSlim _closingSnapshots = new(4);
+    private readonly CancellationTokenSource _snapshotBudget = new();
     private Task _coordination = Task.CompletedTask;
     private Task _refreshing = Task.CompletedTask;
     private int _disposed;
@@ -99,7 +103,10 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         }
     }
 
-    public async Task ClosePartitionAsync(int partitionId)
+    /// <summary>Gives the snapshots of closing partitions, now and later, this long to finish.</summary>
+    public void LimitSnapshotsOnClose(TimeSpan remaining) => _snapshotBudget.CancelAfter(remaining);
+
+    public async Task ClosePartitionAsync(int partitionId, bool snapshot = true)
     {
         if (!_partitions.TryRemove(partitionId, out var engine))
         {
@@ -108,7 +115,7 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
 
         try
         {
-            await engine.DisposeAsync();
+            await (snapshot ? engine.CloseAsync(_closingSnapshots, _snapshotBudget.Token) : engine.DisposeAsync());
         }
         catch (PartitionFaultedException)
         {
@@ -197,7 +204,8 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         }
         finally
         {
-            await Task.WhenAll(_partitions.Values.Select(p => p.DisposeAsync().AsTask()));
+            await Task.WhenAll(_partitions.Values.Select(
+                p => p.CloseAsync(_closingSnapshots, _snapshotBudget.Token).AsTask()));
             _stopping.Dispose();
         }
     }

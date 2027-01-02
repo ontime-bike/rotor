@@ -7,7 +7,10 @@ public interface IPartitionHost
     Task OpenPartitionAsync(PartitionAssignment assignment, CancellationToken cancellationToken);
 
     /// <summary>Flushes and closes the partition. Does nothing if it is not open.</summary>
-    Task ClosePartitionAsync(int partitionId);
+    /// <param name="snapshot">
+    /// Whether to leave a snapshot for the next owner; not wanted if this node may no longer write the partition.
+    /// </param>
+    Task ClosePartitionAsync(int partitionId, bool snapshot);
 
     IReadOnlyList<int> FaultedPartitions { get; }
 }

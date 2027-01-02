@@ -129,6 +129,8 @@ public static class RotorHost
             ChannelCapacity = options.ChannelCapacity,
             SnapshotIntervalOps = storage.GetValue("SnapshotIntervalOps", options.SnapshotIntervalOps),
             SnapshotIntervalSeconds = storage.GetValue("SnapshotIntervalSeconds", options.SnapshotIntervalSeconds),
+            SnapshotOnCloseTimeoutSeconds = storage.GetValue(
+                "SnapshotOnCloseTimeoutSeconds", options.SnapshotOnCloseTimeoutSeconds),
             Durability = options.Durability,
             QueueRefreshIntervalMs = options.QueueRefreshIntervalMs
         };
