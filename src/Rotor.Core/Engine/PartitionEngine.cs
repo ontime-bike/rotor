@@ -770,10 +770,13 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
 
         await FlushAsync();
-        await _storage.WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _deletedVersion, _tasks.Values), CancellationToken.None);
+        await _storage.WriteSnapshotAsync(EncodeSnapshotAsync, CancellationToken.None);
         _opsSinceSnapshot = 0;
         _lastSnapshotAt = now;
     }
+
+    private ValueTask EncodeSnapshotAsync(Stream destination, CancellationToken cancellationToken) =>
+        SnapshotCodec.WriteAsync(destination, _sequence, _deletedVersion, _tasks.Values, cancellationToken);
 
     // A failure only means that the next owner replays the WAL, which is already durable.
     private async ValueTask SnapshotOnCloseAsync()
@@ -793,7 +796,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 // Also abandons a backend that does not observe the token; fencing covers what it still writes.
                 await _storage
-                    .WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _deletedVersion, _tasks.Values), deadline.Token)
+                    .WriteSnapshotAsync(EncodeSnapshotAsync, deadline.Token)
                     .AsTask()
                     .WaitAsync(deadline.Token);
             }

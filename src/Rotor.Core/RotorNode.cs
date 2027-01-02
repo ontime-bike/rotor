@@ -11,7 +11,7 @@ namespace Rotor.Core;
 /// <summary>Hosts the partitions assigned to this process and routes requests to them.</summary>
 public sealed class RotorNode : IPartitionHost, IAsyncDisposable
 {
-    /// <summary>Each close snapshot is encoded in memory, so only a few are written at a time.</summary>
+    /// <summary>Each close snapshot being written holds an upload buffer, so only a few are written at a time.</summary>
     public const int MaxConcurrentClosingSnapshots = 4;
 
     private readonly ConcurrentDictionary<int, PartitionEngine> _partitions = new();

@@ -76,12 +76,17 @@ internal sealed class SharedStorage : IRotorStorage
         public ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken) =>
             Write(() => data.Wal.Add(batch.ToArray()));
 
-        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken) =>
-            Write(() =>
+        public async ValueTask WriteSnapshotAsync(
+            Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
+        {
+            var snapshot = new MemoryStream();
+            await write(snapshot, cancellationToken);
+            await Write(() =>
             {
                 data.Snapshot = snapshot.ToArray();
                 data.Wal.Clear();
             });
+        }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 

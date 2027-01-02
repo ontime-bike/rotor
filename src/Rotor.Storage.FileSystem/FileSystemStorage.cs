@@ -151,6 +151,8 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
 
     private sealed class Partition : IPartitionStorage
     {
+        private const int ChunkBytes = 64 * 1024;
+
         private readonly string _directory;
         private readonly FileStream _lock;
         private FileStream? _segment;
@@ -195,17 +197,32 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
+        public async ValueTask WriteSnapshotAsync(
+            Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
         {
-            WriteAtomically(SnapshotPath, snapshot.Span);
+            var temporary = SnapshotPath + ".tmp";
+            using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
+            {
+                // Written synchronously, so that a caller who gave up cannot find the snapshot replaced later on.
+                using var chunks = new ChunkedWriteStream(ChunkBytes, (chunk, _) =>
+                {
+                    file.Write(chunk.Span);
+                    return ValueTask.CompletedTask;
+                });
+                await write(chunks, cancellationToken);
+                file.Write(chunks.Remainder.Span);
+                file.Flush(flushToDisk: true);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, SnapshotPath, overwrite: true);
+            DirectorySync.Flush(_directory);
             _segment?.Dispose();
             _segment = null;
             foreach (var segment in Segments().OrderBy(s => s.Number).ToList())
             {
                 File.Delete(segment.Path);
             }
-
-            return ValueTask.CompletedTask;
         }
 
         public ValueTask DisposeAsync()

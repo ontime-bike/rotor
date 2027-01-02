@@ -9,10 +9,27 @@ public static class SnapshotCodec
 {
     private const uint Magic = 0x33544F52; // "ROT3"
 
+    private const int WriteBytes = 64 * 1024;
+
     public static ReadOnlyMemory<byte> Encode(long lastAppliedSequence, long deletedVersion, IReadOnlyCollection<TaskItem> tasks)
     {
         var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream, Encoding.UTF8);
+        // Completes at once, as every write to memory does.
+        WriteAsync(stream, lastAppliedSequence, deletedVersion, tasks).GetAwaiter().GetResult();
+        return stream.GetBuffer().AsMemory(0, (int)stream.Length);
+    }
+
+    /// <summary>Writes the snapshot piece by piece, holding only the piece being encoded.</summary>
+    public static async ValueTask WriteAsync(
+        Stream destination,
+        long lastAppliedSequence,
+        long deletedVersion,
+        IReadOnlyCollection<TaskItem> tasks,
+        CancellationToken cancellationToken = default)
+    {
+        var crc = new Crc32();
+        var piece = new MemoryStream();
+        using var writer = new BinaryWriter(piece, Encoding.UTF8);
         writer.Write(Magic);
         writer.Write(lastAppliedSequence);
         writer.Write(deletedVersion);
@@ -28,12 +45,24 @@ public static class SnapshotCodec
             writer.Write(task.LeaseExpiresAtUnixMs ?? -1);
             writer.Write(task.Payload.Length);
             writer.Write(task.Payload.Span);
+            if (piece.Length >= WriteBytes)
+            {
+                await FlushPieceAsync();
+            }
         }
 
-        writer.Flush();
-        writer.Write(Crc32.HashToUInt32(stream.GetBuffer().AsSpan(0, (int)stream.Length)));
-        writer.Flush();
-        return stream.GetBuffer().AsMemory(0, (int)stream.Length);
+        await FlushPieceAsync();
+        writer.Write(crc.GetCurrentHashAsUInt32());
+        await FlushPieceAsync();
+
+        async ValueTask FlushPieceAsync()
+        {
+            writer.Flush();
+            var bytes = piece.GetBuffer().AsMemory(0, (int)piece.Length);
+            crc.Append(bytes.Span);
+            await destination.WriteAsync(bytes, cancellationToken);
+            piece.SetLength(0);
+        }
     }
 
     public static Snapshot Decode(ReadOnlyMemory<byte> data)

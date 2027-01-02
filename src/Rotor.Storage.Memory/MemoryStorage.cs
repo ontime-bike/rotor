@@ -34,8 +34,9 @@ public sealed class MemoryStorage : IRotorStorage
         public ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
 
-        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask WriteSnapshotAsync(
+            Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken) =>
+            write(Stream.Null, cancellationToken);
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
