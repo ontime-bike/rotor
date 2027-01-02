@@ -35,6 +35,8 @@ services:
 
   # Replicas advertise their host names, which Docker resolves, and label their metrics with them.
   rotor:
+    # Longer than Rotor's 50 s shutdown timeout, so that the drain and the close snapshots are not killed.
+    stop_grace_period: 60s
     image: rotor-loadtest-cluster-node
     build:
       context: ..
