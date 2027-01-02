@@ -25,7 +25,8 @@ public static class SnapshotCodec
         long lastAppliedSequence,
         long deletedVersion,
         IReadOnlyCollection<TaskItem> tasks,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<int>? written = null)
     {
         var crc = new Crc32();
         var piece = new MemoryStream();
@@ -61,6 +62,7 @@ public static class SnapshotCodec
             var bytes = piece.GetBuffer().AsMemory(0, (int)piece.Length);
             crc.Append(bytes.Span);
             await destination.WriteAsync(bytes, cancellationToken);
+            written?.Invoke(bytes.Length);
             piece.SetLength(0);
         }
     }
