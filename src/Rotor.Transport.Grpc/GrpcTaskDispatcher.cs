@@ -75,6 +75,35 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
         return await granted.Task;
     }
 
+    private bool _paused;
+
+    /// <summary>Makes no further reservation, for this node or others. What is reserved is still delivered.</summary>
+    public void Pause()
+    {
+        lock (_gate)
+        {
+            _paused = true;
+        }
+    }
+
+    /// <summary>The deliveries the consumers of this node have not answered and still hold a lease on.</summary>
+    public int CountOutstanding()
+    {
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            var count = 0;
+            foreach (var session in _lanes.Values.SelectMany(lane => lane.Sessions))
+            {
+                // Forgets the expired deliveries first.
+                session.Capacity(now);
+                count += session.Outstanding.Count;
+            }
+
+            return count;
+        }
+    }
+
     public void Unreserve(string queue, int count)
     {
         lock (_gate)
@@ -354,7 +383,7 @@ public sealed class GrpcTaskDispatcher : ITaskDispatcher, IDisposable
     /// <summary>Hands free capacity that is not yet reserved to the longest waiting partitions.</summary>
     private void Grant(Lane lane)
     {
-        while (lane.Waiting.First?.Value is { } next)
+        while (!_paused && lane.Waiting.First?.Value is { } next)
         {
             if (!next.Granted.Task.IsCompleted)
             {

@@ -1,6 +1,5 @@
 using Google.Protobuf;
 using Grpc.Core;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Rotor.Core;
 using Rotor.Core.Cluster;
@@ -11,7 +10,7 @@ namespace Rotor.Transport.Grpc;
 public sealed class RotorGrpcService(
     Func<RotorNode> node,
     GrpcTaskDispatcher dispatcher,
-    IHostApplicationLifetime lifetime,
+    StreamShutdown shutdown,
     ILogger<RotorGrpcService> logger,
     RotorRouter? router = null) : V1.Rotor.RotorBase
 {
@@ -129,7 +128,7 @@ public sealed class RotorGrpcService(
         // Not disposed, because a refresh of the queues may still be cancelling it when the call ends.
         var deleted = new CancellationTokenSource();
         using var closing = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, lifetime.ApplicationStopping, deleted.Token);
+            context.CancellationToken, shutdown.Token, deleted.Token);
         var queue = "";
         void OnQueueRemoved(string name)
         {
@@ -194,7 +193,7 @@ public sealed class RotorGrpcService(
         catch (Exception exception) when (closing.IsCancellationRequested
             && exception is OperationCanceledException or IOException or RpcException)
         {
-            if (lifetime.ApplicationStopping.IsCancellationRequested)
+            if (shutdown.Token.IsCancellationRequested)
             {
                 throw new RpcException(new Status(StatusCode.Unavailable, "The server is shutting down."));
             }

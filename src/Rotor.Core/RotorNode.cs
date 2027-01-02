@@ -90,6 +90,35 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
 
     public IReadOnlyList<int> OwnedPartitions => _partitions.Keys.Order().ToArray();
 
+    private volatile bool _dispatchPaused;
+
+    /// <summary>Leases no more tasks, in the partitions open now or later.</summary>
+    public void PauseDispatch()
+    {
+        _dispatchPaused = true;
+        foreach (var engine in _partitions.Values)
+        {
+            engine.PauseDispatch();
+        }
+    }
+
+    /// <summary>The tasks in flight in the partitions that can be asked.</summary>
+    public async Task<int> CountInFlightAsync(CancellationToken cancellationToken = default)
+    {
+        var counts = await Task.WhenAll(_partitions.Values.Select(async engine =>
+        {
+            try
+            {
+                return (await engine.GetStatsAsync(cancellationToken)).InFlight;
+            }
+            catch (Exception exception) when (exception is PartitionFaultedException or ObjectDisposedException)
+            {
+                return 0;
+            }
+        }));
+        return counts.Sum();
+    }
+
     public IReadOnlyList<int> FaultedPartitions =>
         _partitions.Where(p => p.Value.IsFaulted).Select(p => p.Key).Order().ToArray();
 
@@ -100,6 +129,11 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         {
             await engine.DisposeAsync();
             throw new InvalidOperationException($"Partition {assignment.PartitionId} is already open.");
+        }
+
+        if (_dispatchPaused)
+        {
+            engine.PauseDispatch();
         }
     }
 

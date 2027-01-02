@@ -64,6 +64,7 @@ public static class RotorHost
             builder.Services.AddSingleton<ITaskDispatcher>(services => services.GetRequiredService<GrpcTaskDispatcher>());
         }
 
+        builder.Services.AddSingleton<StreamShutdown>();
         builder.Services.AddSingleton<RotorNodeService>();
         builder.Services.AddSingleton<Func<RotorNode>>(services => () => services.GetRequiredService<RotorNodeService>().Node);
         builder.Services.AddHostedService(services => services.GetRequiredService<RotorNodeService>());
