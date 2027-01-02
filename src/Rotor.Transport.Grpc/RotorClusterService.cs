@@ -1,5 +1,4 @@
 using Grpc.Core;
-using Microsoft.Extensions.Hosting;
 using Rotor.Core;
 using Rotor.Core.Cluster;
 using Rotor.Transport.Grpc.Cluster.V1;
@@ -11,7 +10,7 @@ namespace Rotor.Transport.Grpc;
 public sealed class RotorClusterService(
     Func<RotorNode> node,
     GrpcTaskDispatcher dispatcher,
-    IHostApplicationLifetime lifetime) : Cluster.V1.RotorCluster.RotorClusterBase
+    StreamShutdown shutdown) : Cluster.V1.RotorCluster.RotorClusterBase
 {
     public override async Task Relay(
         IAsyncStreamReader<RelayRequest> requestStream,
@@ -20,7 +19,7 @@ public sealed class RotorClusterService(
     {
         // Streams never end on their own, so they must close for the server to shut down.
         using var closing = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, lifetime.ApplicationStopping);
+            context.CancellationToken, shutdown.Token);
         await new RelaySession(dispatcher, closing).RunAsync(requestStream, responseStream);
     }
 

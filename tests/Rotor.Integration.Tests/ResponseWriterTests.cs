@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Grpc.Core;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Rotor.Cluster.SingleNode;
@@ -76,7 +75,7 @@ public sealed class ResponseWriterTests
             var service = new RotorGrpcService(
                 () => _node,
                 _dispatcher,
-                new Lifetime(),
+                new StreamShutdown(),
                 NullLogger<RotorGrpcService>.Instance);
             _requests = new RequestReader(new ConsumeRequest
             {
@@ -155,19 +154,6 @@ public sealed class ResponseWriterTests
             }
 
             return _read = true;
-        }
-    }
-
-    private sealed class Lifetime : IHostApplicationLifetime
-    {
-        public CancellationToken ApplicationStarted => default;
-
-        public CancellationToken ApplicationStopping => default;
-
-        public CancellationToken ApplicationStopped => default;
-
-        public void StopApplication()
-        {
         }
     }
 

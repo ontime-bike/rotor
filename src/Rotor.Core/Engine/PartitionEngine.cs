@@ -47,6 +47,7 @@ public sealed class PartitionEngine : IAsyncDisposable
     private Task _loop = Task.CompletedTask;
     private (SemaphoreSlim Gate, CancellationToken Budget)? _snapshotOnClose;
     private Exception? _fault;
+    private volatile bool _dispatchPaused;
     private int _disposed;
 
     internal int PartitionId => _partitionId;
@@ -262,6 +263,9 @@ public sealed class PartitionEngine : IAsyncDisposable
             () => new PartitionStats(
                 _queues.Values.Sum(q => q.Carousel.Count), _queues.Values.Sum(q => q.InFlight)),
             cancellationToken);
+
+    /// <summary>Leases no more tasks. Those in flight can still be acknowledged and renewed.</summary>
+    public void PauseDispatch() => _dispatchPaused = true;
 
     /// <summary>
     /// Disposes a partition that is changing hands, leaving a snapshot so that the next owner has no WAL to replay.
@@ -486,6 +490,21 @@ public sealed class PartitionEngine : IAsyncDisposable
         }
     }
 
+    // A pending reservation is left to the disposal, which cancels it without stopping the deliveries under way.
+    private bool ReturnGrantedReservations()
+    {
+        foreach (var (_, queue) in _queues)
+        {
+            if (queue.Reservation is { IsCompleted: true })
+            {
+                ReturnReservation(queue);
+                queue.Reservation = null;
+            }
+        }
+
+        return false;
+    }
+
     private void ReturnReservation(QueueState queue) =>
         _ = queue.Reservation?.ContinueWith(
             reservation =>
@@ -540,7 +559,7 @@ public sealed class PartitionEngine : IAsyncDisposable
                 {
                     var purging = PurgeDeletedQueues();
                     ExpireLeases();
-                    moreDue = DispatchDue() || purging;
+                    moreDue = (_dispatchPaused ? ReturnGrantedReservations() : DispatchDue()) || purging;
                 }
 
                 // Outside CommitWindow nothing is released before the WAL is durable.
@@ -822,7 +841,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         // While a reservation is pending, its completion wakes the loop instead.
         foreach (var (_, queue) in _queues)
         {
-            if (queue.Reservation is null && queue.InFlight < _options.MaxInFlightPerPartition
+            if (!_dispatchPaused && queue.Reservation is null && queue.InFlight < _options.MaxInFlightPerPartition
                 && queue.Carousel.NextScheduleAt is { } due)
             {
                 wakeAt = Math.Min(wakeAt, due);
