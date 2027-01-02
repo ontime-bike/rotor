@@ -126,7 +126,8 @@ public sealed class PartitionEngine : IAsyncDisposable
             RotorMetrics.CountSnapshot(reason, ok: false, count: 0);
         }
 
-        engine._lastSnapshotAt = engine.Now;
+        var intervalMs = options.SnapshotIntervalSeconds * 1000L;
+        engine._lastSnapshotAt = engine.Now + FirstSnapshotDelayMs(partitionId, intervalMs) - intervalMs;
         engine._loop = Task.Run(engine.RunAsync, CancellationToken.None);
         RotorMetrics.Partitions.TryAdd(engine, 0);
         return engine;
@@ -783,6 +784,11 @@ public sealed class PartitionEngine : IAsyncDisposable
         _walBuffer.SetLength(0);
         _bufferedEntries = 0;
     }
+
+    // Partitions opened together would otherwise all snapshot together. Multiples of the golden ratio spread any
+    // number of them over the second half of the interval, so that none waits longer than the interval.
+    internal static long FirstSnapshotDelayMs(int partitionId, long intervalMs) =>
+        intervalMs - (long)(intervalMs / 2 * (partitionId * 0.6180339887498949 % 1));
 
     private async ValueTask SnapshotIfNeededAsync()
     {
