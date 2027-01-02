@@ -323,6 +323,9 @@ Expose OpenTelemetry metrics and structured logs per partition:
 - `rotor.dispatch.lag_ms` (histogram: `now - schedule_at`)
 - `rotor.wal.flush_duration_ms` & `rotor.wal.batch_size` (histograms)
 - `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
+- `rotor.partitions` (gauge by `state`: `open`, `opening`, `closing` or `faulted`) & `rotor.partition.recovery_duration_ms` (histogram by `result`)
+- `rotor.partition.transitions` (counter by `event`: `acquired`, `released`, `lost` or `faulted`)
+- `rotor.cluster.lease_operations` (counter by `op`: `acquire`, `renew` or `release`, and `result`) & `rotor.cluster.lease_operation_duration_ms` (histogram by `op`), measured the same for every cluster store
 
 The task, dispatch lag, partition and transport metrics are tagged with `queue`; the WAL ones are not, as queues share a partition's log.
 

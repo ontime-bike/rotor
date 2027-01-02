@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Rotor.Core.Cluster;
@@ -24,6 +25,8 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
     private Task _coordination = Task.CompletedTask;
     private Task _refreshing = Task.CompletedTask;
     private int _disposed;
+    private int _openingCount;
+    private int _closingCount;
 
     private RotorNode(
         int partitionCount,
@@ -33,6 +36,7 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         Queues = queues;
         PartitionCount = partitionCount;
         _start = start;
+        RotorMetrics.Nodes.TryAdd(this, 0);
     }
 
     public int PartitionCount { get; }
@@ -122,12 +126,45 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         return counts.Sum();
     }
 
+    /// <summary>How many of this node's partitions are in each state.</summary>
+    public (int Open, int Opening, int Closing, int Faulted) PartitionStates
+    {
+        get
+        {
+            // While the node is disposed, what is left is closing.
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return (0, _openingCount, _closingCount, 0);
+            }
+
+            var faulted = _partitions.Values.Count(p => p.IsFaulted);
+            return (Math.Max(0, _partitions.Count - faulted), _openingCount, _closingCount, faulted);
+        }
+    }
+
     public IReadOnlyList<int> FaultedPartitions =>
         _partitions.Where(p => p.Value.IsFaulted).Select(p => p.Key).Order().ToArray();
 
     public async Task OpenPartitionAsync(PartitionAssignment assignment, CancellationToken cancellationToken)
     {
-        var engine = await _start(assignment, cancellationToken);
+        Interlocked.Increment(ref _openingCount);
+        var started = Stopwatch.GetTimestamp();
+        PartitionEngine engine;
+        try
+        {
+            engine = await _start(assignment, cancellationToken);
+            RecordRecovery(started, "ok");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            RecordRecovery(started, "error");
+            throw;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _openingCount);
+        }
+
         if (!_partitions.TryAdd(assignment.PartitionId, engine))
         {
             await engine.DisposeAsync();
@@ -150,6 +187,7 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
             return;
         }
 
+        Interlocked.Increment(ref _closingCount);
         try
         {
             await (snapshot ? engine.CloseAsync(_closingSnapshots, _snapshotBudget.Token) : engine.DisposeAsync());
@@ -157,6 +195,10 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         catch (PartitionFaultedException)
         {
             // Already logged when it faulted.
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _closingCount);
         }
     }
 
@@ -241,11 +283,24 @@ public sealed class RotorNode : IPartitionHost, IAsyncDisposable
         }
         finally
         {
-            await Task.WhenAll(_partitions.Values.Select(
-                p => p.CloseAsync(_closingSnapshots, _snapshotBudget.Token).AsTask()));
-            _stopping.Dispose();
+            try
+            {
+                var closing = _partitions.Values.ToArray();
+                Interlocked.Add(ref _closingCount, closing.Length);
+                await Task.WhenAll(closing.Select(
+                    p => p.CloseAsync(_closingSnapshots, _snapshotBudget.Token).AsTask()));
+            }
+            finally
+            {
+                RotorMetrics.Nodes.TryRemove(this, out _);
+                _stopping.Dispose();
+            }
         }
     }
+
+    private static void RecordRecovery(long started, string result) =>
+        RotorMetrics.RecoveryDuration.Record(
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds, new KeyValuePair<string, object?>("result", result));
 
     private async Task RefreshQueuesAsync(TimeSpan interval, TimeProvider time, ILogger logger)
     {
