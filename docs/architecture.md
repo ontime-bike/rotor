@@ -167,8 +167,8 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
 - Nodes rebalance every `RebalanceIntervalSeconds` and recover at most `MaxConcurrentRecoveries` partitions at a time, leasing each only when its recovery can start. Leases are renewed apart from this.
 - A faulted partition is closed and released, and then reopened under a new epoch.
-- A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests.
-- A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout for all of them.
+- A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests. It closes 4 partitions at a time; the others keep their leases and stay open until their turn.
+- A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout (`Rotor:ShutdownTimeoutSeconds`, 50 s by default) for all of them. Keep the timeout below the time the platform allows before it kills the process.
 - Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole, and writing a snapshot buffers it.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
@@ -255,6 +255,7 @@ Rotor.sln
       "ConnectionString": "", // leases and node registry; defaults to the storage account
       "ServiceUri": "" // the same, without keys; defaults to the storage account
     },
+    "ShutdownTimeoutSeconds": 50,
     "Storage": {
       "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob" | "S3"
       "ConnectionString": "./data/rotor", // a directory, or an Azure Storage connection string

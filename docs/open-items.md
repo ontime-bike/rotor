@@ -12,6 +12,8 @@ Left for the owner to decide, to be addressed in later phases.
 - `CommitWindow`: a stalled former owner can acknowledge requests that are then lost, and a crash can lose a lease renewal.
 - Acknowledgments for a partition that is moving can be rejected; the task is redelivered when its lease expires.
 - Scaling at 10 million tasks has not been re-measured since recovery was made streaming and bounded. The .NET heap limit (by default 75% of the 4 GiB container limit) may still be too low for the tasks of half the partitions.
+- A stopping node's consumer streams and relays close as soon as the shutdown begins, so the partitions still waiting to close accept requests but have no one to dispatch to.
+- Compose kills a node after 10 s by default, less than the 50 s shutdown timeout.
 - A partition waiting for a recovery slot has no owner, and requests for it fail after 5 s. Forwarded requests are not retried on `Unavailable`.
 - A partition closed after a crash, a fault, a lost lease or a snapshot that ran out of time leaves its WAL to be replayed. A snapshot cut short after it was published leaves the old WAL objects behind.
 - A snapshot on close lengthens the time a moving partition has no owner, and partitions given up in a rebalance are closed one at a time. Neither is measured at 10 million tasks.
