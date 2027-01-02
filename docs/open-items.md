@@ -15,6 +15,7 @@ Left for the owner to decide, to be addressed in later phases.
 - A stopping node waits `DrainTimeoutSeconds` for its tasks in flight, and the whole of it if any task runs longer. It can still take over a partition during that wait, if another node leaves.
 - A partition waiting for a recovery slot has no owner, and requests for it fail after 5 s. Forwarded requests are not retried on `Unavailable`.
 - A partition closed after a crash, a fault, a lost lease or a snapshot that ran out of time leaves its WAL to be replayed. A snapshot cut short after it was published leaves the old WAL objects behind.
+- Versions that do not know gzipped snapshots cannot read them, so such a version can neither take over a partition during the rolling upgrade nor be rolled back to without losing access to snapshotted partitions.
 - A snapshot on close lengthens the time a moving partition has no owner, and partitions given up in a rebalance are closed one at a time. Neither is measured at 10 million tasks.
 - Node clocks must be synchronized, because lease expiry is an absolute time.
 - Heartbeats can keep a task leased forever; there is no maximum duration.

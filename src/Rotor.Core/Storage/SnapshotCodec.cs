@@ -1,10 +1,15 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.IO.Hashing;
 using System.Text;
 
 namespace Rotor.Core.Storage;
 
-/// <summary>Layout: magic, last applied sequence, highest deleted version, task count, tasks, CRC32 of everything before it.</summary>
+/// <summary>
+/// Layout: magic, last applied sequence, highest deleted version, task count, tasks, CRC32 of everything before it. All
+/// of that is gzipped and followed by the CRC32 of the compressed bytes, as a gzip stream cut short in its trailer still
+/// reads as complete. Snapshots that are not gzipped are read as they are.
+/// </summary>
 public static class SnapshotCodec
 {
     private const uint Magic = 0x33544F52; // "ROT3"
@@ -19,7 +24,10 @@ public static class SnapshotCodec
         return stream.GetBuffer().AsMemory(0, (int)stream.Length);
     }
 
-    /// <summary>Writes the snapshot piece by piece, holding only the piece being encoded.</summary>
+    /// <summary>
+    /// Writes the snapshot piece by piece, holding only the piece being encoded. <paramref name="written"/> is told the
+    /// size of what reaches <paramref name="destination"/>.
+    /// </summary>
     public static async ValueTask WriteAsync(
         Stream destination,
         long lastAppliedSequence,
@@ -28,6 +36,9 @@ public static class SnapshotCodec
         CancellationToken cancellationToken = default,
         Action<int>? written = null)
     {
+        var output = new ChecksumWriteStream(destination, written);
+        // Not disposed if writing fails, as that would write the rest of it.
+        var compressed = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true);
         var crc = new Crc32();
         var piece = new MemoryStream();
         using var writer = new BinaryWriter(piece, Encoding.UTF8);
@@ -55,14 +66,17 @@ public static class SnapshotCodec
         await FlushPieceAsync();
         writer.Write(crc.GetCurrentHashAsUInt32());
         await FlushPieceAsync();
+        await compressed.DisposeAsync();
+        var trailer = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32LittleEndian(trailer, output.Checksum);
+        await output.WriteAsync(trailer, cancellationToken);
 
         async ValueTask FlushPieceAsync()
         {
             writer.Flush();
             var bytes = piece.GetBuffer().AsMemory(0, (int)piece.Length);
             crc.Append(bytes.Span);
-            await destination.WriteAsync(bytes, cancellationToken);
-            written?.Invoke(bytes.Length);
+            await compressed.WriteAsync(bytes, cancellationToken);
             piece.SetLength(0);
         }
     }
@@ -81,8 +95,14 @@ public static class SnapshotCodec
     public static async Task<(long LastAppliedSequence, long DeletedVersion)> ReadAsync(
         Stream data, Action<TaskItem> add, CancellationToken cancellationToken = default)
     {
+        var head = new byte[2];
+        var headLength = await data.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, cancellationToken);
+        var gzipped = headLength == 2 && head[0] == 0x1F && head[1] == 0x8B;
+        var input = new ChecksumReadStream(data, head.AsSpan(0, headLength), gzipped ? sizeof(uint) : 0);
+        await using var decompressed = gzipped ? new GZipStream(input, CompressionMode.Decompress) : null;
+
         var crc = new Crc32();
-        var reader = new Reader(new StreamBuffer(data, crc), cancellationToken);
+        var reader = new Reader(new StreamBuffer((Stream?)decompressed ?? input, crc), cancellationToken);
         if ((uint)await reader.Int32Async() != Magic)
         {
             throw new InvalidDataException("Unknown snapshot format.");
@@ -105,6 +125,11 @@ public static class SnapshotCodec
 
         var expected = crc.GetCurrentHashAsUInt32();
         if ((uint)await reader.Int32Async() != expected || await reader.HasMoreAsync())
+        {
+            throw new InvalidDataException("Snapshot is truncated or corrupt.");
+        }
+
+        if (gzipped && !await input.VerifyTrailerAsync(cancellationToken))
         {
             throw new InvalidDataException("Snapshot is truncated or corrupt.");
         }

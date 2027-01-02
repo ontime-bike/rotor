@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Security.Cryptography;
 using Rotor.Core.Engine;
 using Rotor.Storage.FileSystem;
 
@@ -20,7 +21,7 @@ public sealed class SnapshotMetricsTests
         var options = TestNode.Options(snapshotOps: reason == "periodic" ? 1 : 50_000);
 
         var node = await TestNode.StartAsync(storage, new RecordingDispatcher(), TestNode.Clock(), options);
-        await node.EnqueueAsync("a", new byte[100], TestNode.Start.AddHours(1));
+        await node.EnqueueAsync("a", RandomNumberGenerator.GetBytes(100), TestNode.Start.AddHours(1));
         if (reason == "periodic")
         {
             await recorded.WaitForAsync("rotor.snapshots", reason);

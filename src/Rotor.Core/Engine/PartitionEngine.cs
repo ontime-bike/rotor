@@ -41,6 +41,8 @@ public sealed class PartitionEngine : IAsyncDisposable
     private long _firstBufferedAt;
     private long _sequence;
     private int _opsSinceSnapshot;
+    // While set, only the tasks are kept; they are indexed once their last state is known.
+    private bool _recovering;
     private long _lastSnapshotAt;
 
     private readonly List<Command> _pendingCommands = [];
@@ -345,6 +347,7 @@ public sealed class PartitionEngine : IAsyncDisposable
             return;
         }
 
+        _recovering = true;
         var started = Stopwatch.GetTimestamp();
         await using (var snapshot = await _storage.ReadSnapshotAsync(cancellationToken))
         {
@@ -381,6 +384,13 @@ public sealed class PartitionEngine : IAsyncDisposable
             }
         }
 
+        // Counted in the WAL phase, whose records would otherwise have kept the indexes up to date.
+        _recovering = false;
+        foreach (var task in _tasks.Values)
+        {
+            Index(_queues[task.Queue], task);
+        }
+
         RecordRecoveryPhase("wal", started);
         RotorMetrics.RecoveryWalRecords.Record(replayed);
     }
@@ -415,7 +425,7 @@ public sealed class PartitionEngine : IAsyncDisposable
             queue = _queues[key.Queue] = new QueueState(key.Queue, _options.SlotGranularityMs);
         }
 
-        if (_tasks.TryGetValue(key, out var previous))
+        if (_tasks.TryGetValue(key, out var previous) && !_recovering)
         {
             if (previous.State == TaskState.InFlight)
             {
@@ -438,14 +448,22 @@ public sealed class PartitionEngine : IAsyncDisposable
 
         _tasks[key] = next;
         queue.TaskIds.Add(key.TaskId);
-        if (next.State == TaskState.InFlight)
+        if (!_recovering)
+        {
+            Index(queue, next);
+        }
+    }
+
+    private void Index(QueueState queue, TaskItem task)
+    {
+        if (task.State == TaskState.InFlight)
         {
             queue.InFlight++;
-            _leases.Enqueue((key.Queue, key.TaskId, next.Version), next.LeaseExpiresAtUnixMs!.Value);
+            _leases.Enqueue((task.Queue, task.TaskId, task.Version), task.LeaseExpiresAtUnixMs!.Value);
         }
         else
         {
-            queue.Carousel.Add(key.TaskId, next.ScheduleAtUnixMs);
+            queue.Carousel.Add(task.TaskId, task.ScheduleAtUnixMs);
         }
     }
 

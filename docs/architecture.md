@@ -115,9 +115,9 @@ Each partition runs a dedicated `PartitionEngine` backed by a bounded `System.Th
 ### Storage Interface (`IRotorStorage`)
 Every partition persists to an isolated prefix (`partitions/{partitionId}/`) using two primitives:
 - **WAL segments**: Append-only binary log of `WalEntry` records (`Enqueue`, `Dispatch`, `Reschedule`, `RequeueExpired`, `Delete`), tagged with the partition's **fencing token** (`Epoch`).
-- **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated.
+- **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated. Snapshots are gzipped at the fastest level; uncompressed ones written by earlier versions are still read.
 
-On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and rebuilds the `CarouselIndex` in memory.
+On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and then builds the `CarouselIndex` once from the last state of each task.
 
 Queue definitions live next to the partitions (`queues/`). WAL entries and snapshots name their queue; data written before queues existed cannot be read, so such a deployment has to start from empty storage.
 
