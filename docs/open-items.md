@@ -13,7 +13,8 @@ Left for the owner to decide, to be addressed in later phases.
 - Acknowledgments for a partition that is moving can be rejected; the task is redelivered when its lease expires.
 - Scaling at 10 million tasks has not been re-measured since recovery was made streaming and bounded. The .NET heap limit (by default 75% of the 4 GiB container limit) may still be too low for the tasks of half the partitions.
 - A partition waiting for a recovery slot has no owner, and requests for it fail after 5 s. Forwarded requests are not retried on `Unavailable`.
-- Closing a partition writes no snapshot, so the next owner replays the WAL since the last one.
+- A partition closed after a crash, a fault, a lost lease or a snapshot that ran out of time leaves its WAL to be replayed. A snapshot cut short after it was published leaves the old WAL objects behind.
+- A snapshot on close lengthens the time a moving partition has no owner, and partitions given up in a rebalance are closed one at a time. Neither is measured at 10 million tasks.
 - Node clocks must be synchronized, because lease expiry is an absolute time.
 - Heartbeats can keep a task leased forever; there is no maximum duration.
 - While a node shuts down, a consumer can see `Internal` or `Cancelled` instead of `Unavailable`, so consumers should reconnect after any error.

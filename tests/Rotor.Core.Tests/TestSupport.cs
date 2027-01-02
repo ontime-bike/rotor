@@ -92,6 +92,14 @@ internal sealed class FaultyStorage(IRotorStorage inner) : IRotorStorage
 
     public TaskCompletionSource? Gate { get; set; }
 
+    private int _snapshots;
+
+    public int Snapshots => _snapshots;
+
+    public bool FailSnapshots { get; init; }
+
+    public bool HangSnapshots { get; init; }
+
     public ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken) =>
         inner.InitializeAsync(partitionCount, cancellationToken);
 
@@ -141,10 +149,21 @@ internal sealed class FaultyStorage(IRotorStorage inner) : IRotorStorage
             Interlocked.Increment(ref owner._appends);
         }
 
-        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
+        public async ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
         {
             ThrowIfCrashed();
-            return inner.WriteSnapshotAsync(snapshot, cancellationToken);
+            if (owner.FailSnapshots)
+            {
+                throw new IOException("The snapshot failed.");
+            }
+
+            if (owner.HangSnapshots)
+            {
+                await new TaskCompletionSource().Task;
+            }
+
+            await inner.WriteSnapshotAsync(snapshot, cancellationToken);
+            Interlocked.Increment(ref owner._snapshots);
         }
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();

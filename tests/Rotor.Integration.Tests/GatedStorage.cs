@@ -16,6 +16,12 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
 
     public volatile bool FailNextAppend;
 
+    public bool FailSnapshots { get; init; }
+
+    private int _snapshotWrites;
+
+    public int SnapshotWrites => _snapshotWrites;
+
     public TaskCompletionSource? AppendGate { get; set; }
 
     /// <summary>Completes when an append is first held back.</summary>
@@ -77,8 +83,13 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
             await inner.AppendWalAsync(batch, cancellationToken);
         }
 
-        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken) =>
-            inner.WriteSnapshotAsync(snapshot, cancellationToken);
+        public ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref storage._snapshotWrites);
+            return storage.FailSnapshots
+                ? throw new IOException("The snapshot failed.")
+                : inner.WriteSnapshotAsync(snapshot, cancellationToken);
+        }
 
         public async ValueTask DisposeAsync()
         {

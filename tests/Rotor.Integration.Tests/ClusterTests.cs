@@ -222,6 +222,37 @@ public sealed class ClusterTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALeavingNodeSnapshotsAndReleasesEvenIfThatFails(bool fails)
+    {
+        var storage = new GatedStorage(_storage) { FailSnapshots = fails };
+        var a = await StartNodeAsync("a", storage: storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        await a.EnqueueAsync("x", "payload", DateTimeOffset.UtcNow.AddHours(1));
+
+        await a.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, storage.SnapshotWrites);
+        Assert.Empty(await _cluster.GetOwnersAsync(default));
+    }
+
+    [Fact]
+    public async Task APartitionWhoseLeaseWasLostIsNotSnapshotted()
+    {
+        var storage = new GatedStorage(_storage);
+        var store = new CuttableClusterStore(_cluster);
+        await using var a = await StartNodeAsync("a", store, storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        await a.EnqueueAsync("x", "payload", DateTimeOffset.UtcNow.AddHours(1));
+
+        store.IsCut = true;
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == 0);
+
+        Assert.Equal(0, storage.SnapshotWrites);
+    }
+
     [Fact]
     public async Task ALeavingNodeIsUnlistedAndStillForwardsWhileItHandsOver()
     {

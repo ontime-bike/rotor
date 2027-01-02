@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using Rotor.Core;
 using Rotor.Core.Cluster;
 using Rotor.Core.Dispatch;
@@ -18,6 +19,7 @@ public sealed class RotorNodeService(
     ITaskDispatcher dispatcher,
     TimeProvider time,
     ILogger<RotorNode> logger,
+    IOptions<HostOptions> host,
     IPartitionLocator? locator = null) : IHostedLifecycleService
 {
     private RotorNode? _node;
@@ -53,6 +55,8 @@ public sealed class RotorNodeService(
     {
         if (_node is not null)
         {
+            // The rest of the shutdown timeout is for releasing the leases and stopping the server.
+            _node.LimitSnapshotsOnClose(host.Value.ShutdownTimeout * 2 / 3);
             await _node.DisposeAsync();
         }
     }

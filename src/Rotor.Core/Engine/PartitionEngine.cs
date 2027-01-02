@@ -45,6 +45,7 @@ public sealed class PartitionEngine : IAsyncDisposable
     private readonly List<(QueueState Queue, TaskDispatch Task)> _pendingDispatches = [];
 
     private Task _loop = Task.CompletedTask;
+    private (SemaphoreSlim Gate, CancellationToken Budget)? _snapshotOnClose;
     private Exception? _fault;
     private int _disposed;
 
@@ -261,6 +262,17 @@ public sealed class PartitionEngine : IAsyncDisposable
             () => new PartitionStats(
                 _queues.Values.Sum(q => q.Carousel.Count), _queues.Values.Sum(q => q.InFlight)),
             cancellationToken);
+
+    /// <summary>
+    /// Disposes a partition that is changing hands, leaving a snapshot so that the next owner has no WAL to replay.
+    /// </summary>
+    /// <param name="gate">Limits the snapshots encoded at the same time.</param>
+    /// <param name="budget">Cancelled when there is no more time for snapshots.</param>
+    public ValueTask CloseAsync(SemaphoreSlim gate, CancellationToken budget)
+    {
+        _snapshotOnClose = (gate, budget);
+        return DisposeAsync();
+    }
 
     /// <summary>Applies the queued commands, flushes the WAL and releases the storage.</summary>
     public async ValueTask DisposeAsync()
@@ -553,6 +565,7 @@ public sealed class PartitionEngine : IAsyncDisposable
 
                 if (stopping)
                 {
+                    await SnapshotOnCloseAsync();
                     break;
                 }
 
@@ -760,6 +773,39 @@ public sealed class PartitionEngine : IAsyncDisposable
         await _storage.WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _deletedVersion, _tasks.Values), CancellationToken.None);
         _opsSinceSnapshot = 0;
         _lastSnapshotAt = now;
+    }
+
+    // A failure only means that the next owner replays the WAL, which is already durable.
+    private async ValueTask SnapshotOnCloseAsync()
+    {
+        if (_snapshotOnClose is not var (gate, budget) || _storage is null || _opsSinceSnapshot == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await gate.WaitAsync(budget);
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget);
+                deadline.CancelAfter(TimeSpan.FromSeconds(_options.SnapshotOnCloseTimeoutSeconds));
+
+                // Also abandons a backend that does not observe the token; fencing covers what it still writes.
+                await _storage
+                    .WriteSnapshotAsync(SnapshotCodec.Encode(_sequence, _deletedVersion, _tasks.Values), deadline.Token)
+                    .AsTask()
+                    .WaitAsync(deadline.Token);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Partition {PartitionId} closed without a snapshot", _partitionId);
+        }
     }
 
     // Monotonic, so that wall clock corrections cannot stretch the commit window.
