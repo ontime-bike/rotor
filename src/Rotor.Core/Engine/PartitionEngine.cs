@@ -635,6 +635,7 @@ public sealed class PartitionEngine : IAsyncDisposable
         {
             _logger.LogCritical(exception, "Partition {PartitionId} faulted", _partitionId);
             _fault = exception;
+            RotorMetrics.PartitionTransition("faulted");
             _commands.Writer.TryComplete();
             var failure = new PartitionFaultedException(_partitionId, exception);
             _pendingCommands.ForEach(command => command.Fail(failure));

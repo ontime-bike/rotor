@@ -65,6 +65,7 @@ public sealed class DistributedCoordinator(
 
     public async Task RunAsync(IPartitionHost host, int partitionCount, CancellationToken cancellationToken)
     {
+        DeclareSeries();
         using var renewing = new CancellationTokenSource();
         using var listed = new CancellationTokenSource();
         var renewal = RepeatAsync(token => RenewAsync(host, token), Interval, renewing.Token);
@@ -170,7 +171,11 @@ public sealed class DistributedCoordinator(
             {
                 using var deadline = new CancellationTokenSource(Interval, time);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
-                if (await held.Lease.RenewAsync(linked.Token))
+                if (await MeasureAsync(
+                    "renew",
+                    () => held.Lease.RenewAsync(linked.Token),
+                    renewed => renewed ? "ok" : "lost",
+                    cancellationToken))
                 {
                     held.RenewedAt = started;
                 }
@@ -189,6 +194,7 @@ public sealed class DistributedCoordinator(
             {
                 if (_held.TryRemove(entry))
                 {
+                    RotorMetrics.PartitionTransition("lost");
                     logger.LogWarning("Lost the lease on partition {PartitionId}", partitionId);
                     held.Cancellation.Cancel();
 
@@ -252,11 +258,17 @@ public sealed class DistributedCoordinator(
 
             _nextPartition = (partitionId + 1) % partitionCount;
             var started = time.GetTimestamp();
-            var lease = await store.TryAcquireAsync(partitionId, options.Node, options.LeaseDuration, cancellationToken);
+            var lease = await MeasureAsync(
+                "acquire",
+                () => store.TryAcquireAsync(partitionId, options.Node, options.LeaseDuration, cancellationToken),
+                acquired => acquired is null ? "contended" : "ok",
+                cancellationToken);
             if (lease is null)
             {
                 continue;
             }
+
+            RotorMetrics.PartitionTransition("acquired");
 
             var held = new Held(lease, started);
             _held[partitionId] = held;
@@ -327,7 +339,16 @@ public sealed class DistributedCoordinator(
     {
         try
         {
-            await held.Lease.ReleaseAsync(CancellationToken.None);
+            await MeasureAsync(
+                "release",
+                async () =>
+                {
+                    await held.Lease.ReleaseAsync(CancellationToken.None);
+                    return true;
+                },
+                _ => "ok",
+                CancellationToken.None);
+            RotorMetrics.PartitionTransition("released");
         }
         catch (Exception exception)
         {
@@ -344,6 +365,42 @@ public sealed class DistributedCoordinator(
         catch (Exception exception)
         {
             logger.LogError(exception, "Could not close partition {PartitionId}", partitionId);
+        }
+    }
+
+    // An operation abandoned because the node is stopping is not counted.
+    private async ValueTask<T> MeasureAsync<T>(
+        string operation, Func<ValueTask<T>> call, Func<T, string> result, CancellationToken stopping)
+    {
+        var started = time.GetTimestamp();
+        try
+        {
+            var value = await call();
+            RotorMetrics.LeaseOperation(operation, result(value), time.GetElapsedTime(started));
+            return value;
+        }
+        catch when (!stopping.IsCancellationRequested)
+        {
+            RotorMetrics.LeaseOperation(operation, "error", time.GetElapsedTime(started));
+            throw;
+        }
+    }
+
+    private static void DeclareSeries()
+    {
+        foreach (var transition in (string[])["acquired", "released", "lost", "faulted"])
+        {
+            RotorMetrics.PartitionTransition(transition, count: 0);
+        }
+
+        (string Operation, string[] Results)[] operations =
+            [("acquire", ["ok", "contended", "error"]), ("renew", ["ok", "lost", "error"]), ("release", ["ok", "error"])];
+        foreach (var (operation, results) in operations)
+        {
+            foreach (var result in results)
+            {
+                RotorMetrics.DeclareLeaseOperation(operation, result);
+            }
         }
     }
 
