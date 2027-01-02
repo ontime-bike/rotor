@@ -325,6 +325,7 @@ Expose OpenTelemetry metrics and structured logs per partition:
 - `rotor.snapshots` (counter by `reason`: `periodic` or `close`, and `result`: `ok` or `error`), `rotor.snapshot.duration_ms` & `rotor.snapshot.size_bytes` (histograms; size only of those written)
 - `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
 - `rotor.partitions` (gauge by `state`: `open`, `opening`, `closing` or `faulted`) & `rotor.partition.recovery_duration_ms` (histogram by `result`)
+- `rotor.partition.recovery_phase_duration_ms` (histogram by `phase`: `snapshot`, loading it, or `wal`, reading and replaying the log after it) & `rotor.partition.recovery_wal_records` (histogram: records replayed per recovery)
 - `rotor.partition.transitions` (counter by `event`: `acquired`, `released`, `lost` or `faulted`)
 - `rotor.cluster.lease_operations` (counter by `op`: `acquire`, `renew` or `release`, and `result`) & `rotor.cluster.lease_operation_duration_ms` (histogram by `op`), measured the same for every cluster store
 
