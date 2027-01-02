@@ -3,9 +3,19 @@ using Rotor.Core.Storage;
 
 namespace Rotor.Integration.Tests;
 
-/// <summary>Holds back WAL appends or partition closes until released.</summary>
+/// <summary>Holds back partition opens, WAL appends or partition closes until released, or fails them.</summary>
 internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
 {
+    public TaskCompletionSource? OpenGate { get; set; }
+
+    private int _opens;
+
+    public int Opens => _opens;
+
+    public int? UnopenablePartition { get; init; }
+
+    public volatile bool FailNextAppend;
+
     public TaskCompletionSource? AppendGate { get; set; }
 
     /// <summary>Completes when an append is first held back.</summary>
@@ -26,19 +36,38 @@ internal sealed class GatedStorage(IRotorStorage inner) : IRotorStorage
         inner.DeleteQueueAsync(name, cancellationToken);
 
     public async ValueTask<IPartitionStorage> OpenPartitionAsync(
-        int partitionId, long epoch, CancellationToken cancellationToken) =>
-        new Partition(this, await inner.OpenPartitionAsync(partitionId, epoch, cancellationToken));
+        int partitionId, long epoch, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _opens);
+        if (partitionId == UnopenablePartition)
+        {
+            throw new IOException("The partition cannot be opened.");
+        }
+
+        if (OpenGate is { } gate)
+        {
+            await gate.Task.WaitAsync(cancellationToken);
+        }
+
+        return new Partition(this, await inner.OpenPartitionAsync(partitionId, epoch, cancellationToken));
+    }
 
     private sealed class Partition(GatedStorage storage, IPartitionStorage inner) : IPartitionStorage
     {
-        public ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+        public ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
             inner.ReadSnapshotAsync(cancellationToken);
 
-        public IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(CancellationToken cancellationToken) =>
+        public IAsyncEnumerable<Stream> ReadWalAsync(CancellationToken cancellationToken) =>
             inner.ReadWalAsync(cancellationToken);
 
         public async ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken)
         {
+            if (storage.FailNextAppend)
+            {
+                storage.FailNextAppend = false;
+                throw new IOException("The append failed.");
+            }
+
             if (storage.AppendGate is { } gate)
             {
                 storage.AppendHeld.TrySetResult();

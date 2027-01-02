@@ -25,11 +25,11 @@ public sealed class MemoryStorage : IRotorStorage
 
     private sealed class Partition : IPartitionStorage
     {
-        public ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        public ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Stream?>(null);
 
-        public IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(CancellationToken cancellationToken) =>
-            AsyncEnumerable.Empty<ReadOnlyMemory<byte>>();
+        public IAsyncEnumerable<Stream> ReadWalAsync(CancellationToken cancellationToken) =>
+            AsyncEnumerable.Empty<Stream>();
 
         public ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;

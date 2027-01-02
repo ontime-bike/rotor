@@ -20,10 +20,10 @@ public interface IRotorStorage
 /// <summary>Storage of a single partition. Calls are never concurrent; the content is opaque to the backend.</summary>
 public interface IPartitionStorage : IAsyncDisposable
 {
-    ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken);
+    ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken);
 
-    /// <summary>WAL segments in the order they were written.</summary>
-    IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(CancellationToken cancellationToken);
+    /// <summary>WAL segments in the order they were written. The caller disposes each stream.</summary>
+    IAsyncEnumerable<Stream> ReadWalAsync(CancellationToken cancellationToken);
 
     /// <summary>The batch must be durable when this completes.</summary>
     ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken);

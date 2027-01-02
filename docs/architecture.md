@@ -165,6 +165,10 @@ Because partitions are self-contained, the core engine is identical in both mode
 
 **Implementation notes**
 - Each node takes `N / LiveNodes` partitions (the remainder goes to the lowest node IDs) and gives up any excess. A node that cannot renew a lease closes the partition before the lease can run out.
+- Nodes rebalance every `RebalanceIntervalSeconds` and recover at most `MaxConcurrentRecoveries` partitions at a time, leasing each only when its recovery can start. Leases are renewed apart from this.
+- A faulted partition is closed and released, and then reopened under a new epoch.
+- A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests.
+- Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole, and writing a snapshot buffers it.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
 - Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port. When omitted, it is the machine name with the internal listener's scheme and port, which only suits networks where nodes resolve each other by host name.
@@ -245,6 +249,8 @@ Rotor.sln
       "AdvertisedAddress": "http://rotor-0:8080", // gRPC URL the other nodes use; machine name and internal port when omitted
       "NodeId": "", // generated when empty
       "LeaseDurationSeconds": 15, // 15 to 60
+      "RebalanceIntervalSeconds": 5, // 5, or a third of the lease if shorter, when omitted
+      "MaxConcurrentRecoveries": 4,
       "ConnectionString": "", // leases and node registry; defaults to the storage account
       "ServiceUri": "" // the same, without keys; defaults to the storage account
     },

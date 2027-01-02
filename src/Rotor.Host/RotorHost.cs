@@ -172,7 +172,21 @@ public static class RotorHost
         var nodeId = cluster["NodeId"] is { Length: > 0 } configured
             ? configured
             : $"{Environment.MachineName}-{Guid.NewGuid():N}";
-        services.AddSingleton(new DistributedOptions { Node = new ClusterNode(nodeId, address), LeaseDuration = lease });
+        var rebalance = cluster.GetValue<int?>("RebalanceIntervalSeconds");
+        var recoveries = cluster.GetValue("MaxConcurrentRecoveries", 4);
+        if (rebalance <= 0 || recoveries <= 0)
+        {
+            throw new InvalidOperationException(
+                "Rotor:Cluster:RebalanceIntervalSeconds and MaxConcurrentRecoveries must be positive.");
+        }
+
+        services.AddSingleton(new DistributedOptions
+        {
+            Node = new ClusterNode(nodeId, address),
+            LeaseDuration = lease,
+            RebalanceInterval = rebalance is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+            MaxConcurrentRecoveries = recoveries
+        });
         var store = cluster["Store"] is { } value && !string.IsNullOrWhiteSpace(value) ? value : storage["Provider"]!;
         switch (store.ToUpperInvariant())
         {

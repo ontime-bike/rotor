@@ -161,6 +161,95 @@ public sealed class ClusterTests
         await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
+    [Fact]
+    public async Task PartitionsAreLeasedOnlyAsFastAsTheyCanBeRecovered()
+    {
+        var storage = new GatedStorage(_storage) { OpenGate = new TaskCompletionSource() };
+        await using var a = await StartNodeAsync("a", storage: storage, recoveries: 2);
+        await EventuallyAsync(() => storage.Opens == 2);
+        await Task.Delay(500);
+
+        Assert.Equal(2, storage.Opens);
+        Assert.Equal(2, (await _cluster.GetOwnersAsync(default)).Count);
+
+        storage.OpenGate.SetResult();
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+    }
+
+    [Fact]
+    public async Task APartitionThatCannotBeOpenedDoesNotStarveTheOthers()
+    {
+        var storage = new GatedStorage(_storage) { UnopenablePartition = 0 };
+        await using var a = await StartNodeAsync("a", storage: storage, recoveries: 1);
+
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Order().SequenceEqual(Enumerable.Range(1, Partitions - 1)));
+    }
+
+    [Fact]
+    public async Task ANodeStoppedWhileRecoveringReleasesItsLeases()
+    {
+        var storage = new GatedStorage(_storage) { OpenGate = new TaskCompletionSource() };
+        var a = await StartNodeAsync("a", storage: storage);
+        await EventuallyAsync(() => storage.Opens == Partitions);
+
+        await a.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Empty(await _cluster.GetOwnersAsync(default));
+    }
+
+    [Fact]
+    public async Task AFaultedPartitionIsReopenedEvenIfClosingItHangs()
+    {
+        var storage = new GatedStorage(_storage);
+        await using var a = await StartNodeAsync("a", storage: storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        var gate = new TaskCompletionSource();
+        storage.CloseGate = gate;
+        storage.FailNextAppend = true;
+
+        try
+        {
+            // Fails the first attempt, which faults the partition; the retry finds it reopened.
+            await a.EnqueueAsync("x", "payload");
+            await EventuallyAsync(() => storage.Opens == Partitions + 1
+                && a.Node.OwnedPartitions.Count == Partitions && a.Node.FaultedPartitions.Count == 0);
+            Assert.False(storage.FailNextAppend);
+        }
+        finally
+        {
+            // Otherwise a failure would leave the node unable to stop.
+            gate.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ALeavingNodeIsUnlistedAndStillForwardsWhileItHandsOver()
+    {
+        var storage = new GatedStorage(_storage);
+        await using var a = await StartNodeAsync("a");
+        var b = await StartNodeAsync("b", storage: storage);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == 2 && b.Node.OwnedPartitions.Count == 2);
+        var id = Enumerable.Range(0, 100).Select(i => $"task-{i}").First(b.Node.Owns);
+        await b.EnqueueAsync(id, "payload", DateTimeOffset.UtcNow.AddHours(1));
+        var gate = new TaskCompletionSource();
+        storage.CloseGate = gate;
+
+        var shutdown = b.DisposeAsync().AsTask();
+        await EventuallyAsync(() => b.Node.OwnedPartitions.Count == 0);
+        var request = b.EnqueueAsync(id, "payload");
+        var other = new ClusterNode("other", "http://other");
+        Assert.Equal(["a", "other"], (await _cluster.HeartbeatAsync(other, TimeSpan.FromSeconds(2), default))
+            .Select(n => n.Id).Order());
+        await _cluster.RemoveNodeAsync(other.Id, default);
+        await Task.Delay(500);
+        Assert.False(request.IsCompleted);
+        gate.SetResult();
+
+        await request;
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(a.Node.Owns(id));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -344,7 +433,8 @@ public sealed class ClusterTests
     }
 
     private async Task<TestHost> StartNodeAsync(
-        string nodeId, IClusterStore? store = null, IRotorStorage? storage = null, params string[] settings)
+        string nodeId, IClusterStore? store = null, IRotorStorage? storage = null, int recoveries = 4,
+        params string[] settings)
     {
         var address = $"http://127.0.0.1:{TestHost.FreePort()}";
         var node = new ClusterNode(nodeId, address);
@@ -357,7 +447,8 @@ public sealed class ClusterTests
                 {
                     Node = node,
                     LeaseDuration = TimeSpan.FromSeconds(2),
-                    Interval = TimeSpan.FromMilliseconds(100)
+                    Interval = TimeSpan.FromMilliseconds(100),
+                    MaxConcurrentRecoveries = recoveries
                 });
             },
             null,

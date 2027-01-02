@@ -319,20 +319,19 @@ public sealed class PartitionEngine : IAsyncDisposable
             return;
         }
 
-        if (await _storage.ReadSnapshotAsync(cancellationToken) is { } data)
+        await using (var snapshot = await _storage.ReadSnapshotAsync(cancellationToken))
         {
-            var snapshot = SnapshotCodec.Decode(data);
-            _sequence = snapshot.LastAppliedSequence;
-            _deletedVersion = snapshot.DeletedVersion;
-            foreach (var task in snapshot.Tasks)
+            if (snapshot is not null)
             {
-                Apply((task.Queue, task.TaskId), task);
+                (_sequence, _deletedVersion) = await SnapshotCodec.ReadAsync(
+                    snapshot, task => Apply((task.Queue, task.TaskId), task), cancellationToken);
             }
         }
 
-        await foreach (var segment in _storage.ReadWalAsync(cancellationToken))
+        await foreach (var stream in _storage.ReadWalAsync(cancellationToken))
         {
-            foreach (var entry in WalCodec.Read(segment))
+            await using var segment = stream;
+            await foreach (var entry in WalCodec.ReadAsync(segment, cancellationToken))
             {
                 if (entry.Sequence <= _sequence)
                 {

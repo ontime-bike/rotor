@@ -33,7 +33,7 @@ public sealed class S3Tests
         }
 
         await using var third = await Storage.OpenPartitionAsync(0, 2, default);
-        Assert.Equal("snapshot", Text((await third.ReadSnapshotAsync(default))!.Value));
+        Assert.Equal("snapshot", Text(await ReadAllAsync((await third.ReadSnapshotAsync(default))!)));
         Assert.Equal(["one", "two", "three"], await ReadWalAsync(third));
     }
 
@@ -53,7 +53,7 @@ public sealed class S3Tests
         await second.WriteSnapshotAsync(Bytes("second"), default);
 
         Assert.Empty(await ReadWalAsync(second));
-        Assert.Equal("second", Text((await second.ReadSnapshotAsync(default))!.Value));
+        Assert.Equal("second", Text(await ReadAllAsync((await second.ReadSnapshotAsync(default))!)));
         var objects = await ObjectsAsync("partitions/0/");
         Assert.Single(objects, o => o.Key.Contains("/snapshot-"));
         // Only the seal of the first log is left.
@@ -255,6 +255,14 @@ public sealed class S3Tests
         return response.S3Objects ?? [];
     }
 
+    private static async Task<byte[]> ReadAllAsync(Stream stream)
+    {
+        await using var source = stream;
+        var bytes = new MemoryStream();
+        await source.CopyToAsync(bytes);
+        return bytes.ToArray();
+    }
+
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 
     private static string Text(ReadOnlyMemory<byte> bytes) => Encoding.UTF8.GetString(bytes.Span);
@@ -264,7 +272,7 @@ public sealed class S3Tests
         var segments = new List<string>();
         await foreach (var segment in partition.ReadWalAsync(default))
         {
-            segments.Add(Text(segment));
+            segments.Add(Text(await ReadAllAsync(segment)));
         }
 
         return segments;
