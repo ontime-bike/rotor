@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Azure;
@@ -132,6 +133,8 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
         // The service's limit on one append block.
         private const int MaxBlockBytes = 4 * 1024 * 1024;
 
+        private const int SnapshotBlockBytes = 8 * 1024 * 1024;
+
         private readonly string _prefix = string.Create(CultureInfo.InvariantCulture, $"partitions/{partitionId}/");
         private Manifest _manifest = new(epoch, null, []);
         private ETag _manifestTag;
@@ -231,11 +234,11 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
             }
         }
 
-        public async ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
+        public async ValueTask WriteSnapshotAsync(
+            Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
         {
             var name = NewBlobName("snapshot");
-            await container.GetBlobClient(name).UploadAsync(
-                BinaryData.FromBytes(snapshot), overwrite: false, cancellationToken);
+            await UploadSnapshotAsync(container.GetBlockBlobClient(name), write, cancellationToken);
             var discarded = _manifest.Segments.Append(_manifest.Snapshot).OfType<string>().ToList();
 
             // The single step that publishes the snapshot and discards the WAL.
@@ -249,6 +252,38 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        // The service discards by itself the blocks of an upload that is never committed.
+        private static async Task UploadSnapshotAsync(
+            BlockBlobClient blob, Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
+        {
+            var blocks = new List<string>();
+            using var chunks = new ChunkedWriteStream(SnapshotBlockBytes, StageAsync);
+            await write(chunks, cancellationToken);
+            if (blocks.Count == 0)
+            {
+                using var whole = AsStream(chunks.Remainder);
+                await blob.UploadAsync(whole, cancellationToken: cancellationToken);
+                return;
+            }
+
+            await StageAsync(chunks.Remainder, cancellationToken);
+            await blob.CommitBlockListAsync(blocks, cancellationToken: cancellationToken);
+
+            async ValueTask StageAsync(ReadOnlyMemory<byte> chunk, CancellationToken token)
+            {
+                // The ids of one blob must all have the same length.
+                var id = Convert.ToBase64String(Encoding.ASCII.GetBytes(blocks.Count.ToString("D8", CultureInfo.InvariantCulture)));
+                using var stream = AsStream(chunk);
+                await blob.StageBlockAsync(id, stream, cancellationToken: token);
+                blocks.Add(id);
+            }
+        }
+
+        private static MemoryStream AsStream(ReadOnlyMemory<byte> bytes) =>
+            MemoryMarshal.TryGetArray(bytes, out var array)
+                ? new MemoryStream(array.Array!, array.Offset, array.Count, writable: false)
+                : new MemoryStream(bytes.ToArray(), writable: false);
 
         private string NewBlobName(string kind) =>
             string.Create(CultureInfo.InvariantCulture, $"{_prefix}{kind}-{epoch:D20}-{Guid.NewGuid():N}");

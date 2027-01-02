@@ -24,6 +24,9 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
     private const string QueuePrefix = "queues/";
     private const int Concurrency = 16;
 
+    // Above the 5 MiB that every part but the last must reach.
+    private const int PartBytes = 8 * 1024 * 1024;
+
     private readonly ConcurrentDictionary<string, (string Tag, QueueId Queue)> _queues = new();
 
     public async ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken)
@@ -158,16 +161,72 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
         }
     }
 
+    // In parts once it outgrows one, so that no more than a part is held. The key must be new.
+    private async Task UploadAsync(
+        string key, Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
+    {
+        string? uploadId = null;
+        var parts = new List<PartETag>();
+        try
+        {
+            using var chunks = new ChunkedWriteStream(PartBytes, UploadPartAsync);
+            await write(chunks, cancellationToken);
+            if (uploadId is null)
+            {
+                await PutAsync(key, chunks.Remainder, null, cancellationToken);
+                return;
+            }
+
+            await UploadPartAsync(chunks.Remainder, cancellationToken);
+            await client.CompleteMultipartUploadAsync(
+                new CompleteMultipartUploadRequest { BucketName = bucket, Key = key, UploadId = uploadId, PartETags = parts },
+                cancellationToken);
+        }
+        catch when (uploadId is not null)
+        {
+            await AbortAsync(key, uploadId);
+            throw;
+        }
+
+        async ValueTask UploadPartAsync(ReadOnlyMemory<byte> chunk, CancellationToken token)
+        {
+            uploadId ??= (await client.InitiateMultipartUploadAsync(bucket, key, token)).UploadId;
+            using var stream = AsStream(chunk);
+            var number = parts.Count + 1;
+            var part = await client.UploadPartAsync(
+                new UploadPartRequest
+                {
+                    BucketName = bucket, Key = key, UploadId = uploadId, PartNumber = number, InputStream = stream
+                },
+                token);
+            parts.Add(new PartETag(part));
+        }
+    }
+
+    // The parts of an upload that is neither completed nor aborted are kept, and billed, indefinitely.
+    private async Task AbortAsync(string key, string uploadId)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await client.AbortMultipartUploadAsync(bucket, key, uploadId, deadline.Token);
+        }
+        catch (Exception exception) when (exception is AmazonS3Exception or HttpRequestException or OperationCanceledException)
+        {
+            // The failure that led here is the one to report.
+        }
+    }
+
+    private static MemoryStream AsStream(ReadOnlyMemory<byte> bytes) =>
+        MemoryMarshal.TryGetArray(bytes, out var array)
+            ? new MemoryStream(array.Array!, array.Offset, array.Count, writable: false)
+            : new MemoryStream(bytes.ToArray(), writable: false);
+
     // Writes only if the object still has the ETag, or does not exist when none is given.
     private async Task<string> PutAsync(
         string key, ReadOnlyMemory<byte> body, string? ifMatch, CancellationToken cancellationToken)
     {
-        if (!MemoryMarshal.TryGetArray(body, out var array) || array.Array is null)
-        {
-            array = new ArraySegment<byte>(body.ToArray());
-        }
-
-        using var stream = new MemoryStream(array.Array!, array.Offset, array.Count, writable: false);
+        using var stream = AsStream(body);
         var request = new PutObjectRequest { BucketName = bucket, Key = key, InputStream = stream };
         if (ifMatch is null)
         {
@@ -352,10 +411,11 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
             _next++;
         }
 
-        public async ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken)
+        public async ValueTask WriteSnapshotAsync(
+            Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"{_prefix}snapshot-{epoch:D20}-{Guid.NewGuid():N}");
-            await storage.PutAsync(key, snapshot, null, cancellationToken);
+            await storage.UploadAsync(key, write, cancellationToken);
             var discarded = _manifest;
 
             // The single step that publishes the snapshot and discards the WAL.

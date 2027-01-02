@@ -170,7 +170,7 @@ Because partitions are self-contained, the core engine is identical in both mode
 - A stopping node first leases no more tasks and reserves no more room on its consumers, while it still takes acknowledgments and heartbeats. Once nothing is in flight, or after `Rotor:DrainTimeoutSeconds` (5 s by default; 0 skips the wait), it closes the streams. This time comes out of the host's shutdown timeout.
 - A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests. It closes 4 partitions at a time; the others keep their leases and stay open until their turn.
 - A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout (`Rotor:ShutdownTimeoutSeconds`, 50 s by default) for all of them. Keep the timeout below the time the platform allows before it kills the process.
-- Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole, and writing a snapshot buffers it.
+- Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole. Snapshots are written as they are encoded, so each one holds a chunk rather than its whole size: 64 KiB on the file system, and an 8 MiB block on Azure Blob or part of a multipart upload on S3 once it outgrows one.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
 - Nodes forward `Enqueue`, `Delete`, acks and heartbeats to the owner through an internal gRPC service on a port of its own (§10, Security). `AdvertisedAddress` must name that port. When omitted, it is the machine name with the internal listener's scheme and port, which only suits networks where nodes resolve each other by host name.
@@ -294,7 +294,7 @@ With a `ServiceUri`, Rotor authenticates to Blob Storage with `DefaultAzureCrede
 
 ### S3 credentials
 
-An S3 cluster store reads `ServiceUrl`, `Region`, `AccessKey`, `SecretKey`, `ForcePathStyle` and `Bucket` from `Rotor:Cluster`, each falling back to `Rotor:Storage`. The identity needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket, and `s3:CreateBucket` only if Rotor is to create it.
+An S3 cluster store reads `ServiceUrl`, `Region`, `AccessKey`, `SecretKey`, `ForcePathStyle` and `Bucket` from `Rotor:Cluster`, each falling back to `Rotor:Storage`. The identity needs `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on the bucket, and `s3:CreateBucket` only if Rotor is to create it.
 
 ### Security
 

@@ -28,6 +28,10 @@ public interface IPartitionStorage : IAsyncDisposable
     /// <summary>The batch must be durable when this completes.</summary>
     ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken);
 
-    /// <summary>Atomically replaces the snapshot, then discards the WAL written before it.</summary>
-    ValueTask WriteSnapshotAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken);
+    /// <summary>
+    /// Atomically replaces the snapshot with what <paramref name="write"/> puts in the stream, then discards the WAL
+    /// written before it. Nothing is replaced if it throws. The stream takes only asynchronous writes.
+    /// </summary>
+    ValueTask WriteSnapshotAsync(
+        Func<Stream, CancellationToken, ValueTask> write, CancellationToken cancellationToken);
 }
