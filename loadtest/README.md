@@ -159,7 +159,7 @@ docker compose -f loadtest/docker-compose.cluster.yml -f loadtest/docker-compose
 ```
 
 Every flush is an object of its own, so the log takes far more disk than on Azurite: a few minutes of the default
-scenario left 0.8 GB in MinIO. The ten-million-task overlay snapshots only every 30 minutes, and the full size may
+scenario left 0.8 GB in MinIO. The ten-million-task overlay snapshots only every 10 minutes, and the full size may
 need tens of GB (estimated, not measured). `ROTOR_FLUSH_INTERVAL_MS` (20) trades latency for fewer objects.
 
 The MinIO console is at http://localhost:9001, user `rotor`, password `loadtest-minio-secret`.
@@ -245,7 +245,7 @@ tasks are forwarded to another. The dashboard's "Dispatched by owner node" and "
 this.
 
 The 10 million overlay, and every `k8s.sh` run, use 60 s partition leases instead of 15 s, so that a slow Azurite
-does not make nodes lose their partitions. The overlay and `k8s.sh up 10m` also take snapshots every 30 minutes or
+does not make nodes lose their partitions. The overlay and `k8s.sh up 10m` also take snapshots every 10 minutes or
 1,000,000 operations. A killed node's partitions then stay unserved for up to about a minute longer, and there is
 more log to replay.
 

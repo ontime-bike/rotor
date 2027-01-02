@@ -30,7 +30,7 @@ public static class RotorMetrics
     internal static readonly Counter<long> Snapshots = Meter.CreateCounter<long>("rotor.snapshots");
 
     internal static readonly Histogram<double> SnapshotDuration = Histogram(
-        "rotor.snapshot.duration_ms", [50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000]);
+        "rotor.snapshot.duration_ms", [50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000, 120_000, 300_000, 600_000]);
 
     internal static readonly Histogram<double> SnapshotSize = Histogram(
         "rotor.snapshot.size_bytes",

@@ -191,11 +191,13 @@ internal static class TestNode
         int partitions = 1,
         int maxInFlight = 10_000,
         int flushIntervalMs = 20,
-        int maxBatch = 500) => new()
+        int maxBatch = 500,
+        int snapshotSeconds = 60) => new()
         {
             PartitionCount = partitions,
             MaxInFlightPerPartition = maxInFlight,
             SnapshotIntervalOps = snapshotOps,
+            SnapshotIntervalSeconds = snapshotSeconds,
             DefaultLeaseDurationMs = 30_000,
             Durability = new DurabilityOptions { Mode = mode, FlushIntervalMs = flushIntervalMs, MaxBatchSize = maxBatch }
         };
