@@ -4,7 +4,8 @@ using System.IO.Hashing;
 namespace Rotor.Core.Storage;
 
 /// <summary>Passes on what is written, keeping its CRC32.</summary>
-internal sealed class ChecksumWriteStream(Stream destination, Action<int>? written) : Stream
+internal sealed class ChecksumWriteStream(
+    Stream destination, Action<int>? written, CancellationToken defaultCancellationToken = default) : Stream
 {
     private readonly Crc32 _crc = new();
 
@@ -28,7 +29,8 @@ internal sealed class ChecksumWriteStream(Stream destination, Action<int>? writt
         ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
         _crc.Append(buffer.Span);
-        await destination.WriteAsync(buffer, cancellationToken);
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : defaultCancellationToken;
+        await destination.WriteAsync(buffer, ct);
         written?.Invoke(buffer.Length);
     }
 

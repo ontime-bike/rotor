@@ -36,7 +36,7 @@ public static class SnapshotCodec
         CancellationToken cancellationToken = default,
         Action<int>? written = null)
     {
-        var output = new ChecksumWriteStream(destination, written);
+        var output = new ChecksumWriteStream(destination, written, cancellationToken);
         // Not disposed if writing fails, as that would write the rest of it.
         var compressed = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true);
         var crc = new Crc32();
