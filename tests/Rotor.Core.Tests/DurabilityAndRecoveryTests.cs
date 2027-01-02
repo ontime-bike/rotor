@@ -143,6 +143,26 @@ public class DurabilityAndRecoveryTests
         Assert.Equal(0, storage.Snapshots);
     }
 
+    [Fact]
+    public async Task APausedNodeDispatchesNothingButStillTakesResults()
+    {
+        using var directory = new TempDirectory();
+        var dispatcher = new RecordingDispatcher();
+        var clock = TestNode.Clock();
+        await using var node = await TestNode.StartAsync(directory.Path, dispatcher, clock, TestNode.Options());
+        await node.EnqueueAsync("a", default, TestNode.Start);
+        var task = await dispatcher.NextAsync();
+
+        node.PauseDispatch();
+        await node.EnqueueAsync("b", default, TestNode.Start);
+        await node.AdvanceAsync(clock, TimeSpan.FromSeconds(1));
+
+        Assert.True(dispatcher.IsEmpty);
+        Assert.Equal(1, await node.CountInFlightAsync());
+        Assert.Equal(RescheduleResult.Accepted, await node.RescheduleAsync("a", task.Version, TestNode.Start + Hour));
+        Assert.Equal(0, await node.CountInFlightAsync());
+    }
+
     [Theory]
     [InlineData(DurabilityMode.Immediate)]
     [InlineData(DurabilityMode.CommitWindow)]

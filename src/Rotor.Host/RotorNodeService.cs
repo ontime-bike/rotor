@@ -19,18 +19,32 @@ public sealed class RotorNodeService(
     ITaskDispatcher dispatcher,
     TimeProvider time,
     ILogger<RotorNode> logger,
+    IConfiguration configuration,
+    IHostApplicationLifetime lifetime,
+    GrpcTaskDispatcher consumers,
+    StreamShutdown streams,
     IOptions<HostOptions> host,
     IPartitionLocator? locator = null) : IHostedLifecycleService
 {
+    private static readonly TimeSpan DrainPollInterval = TimeSpan.FromMilliseconds(50);
+
     private RotorNode? _node;
+    private readonly Lock _gate = new();
+    private Task? _draining;
+    private readonly TimeSpan _drainTimeout = ReadDrainTimeout(configuration);
 
     public RotorNode Node => _node ?? throw new InvalidOperationException("The node has not started.");
 
     public bool IsStarted => _node is not null;
 
-    public async Task StartAsync(CancellationToken cancellationToken) =>
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
         _node = await RotorNode.StartAsync(
             options, storage, coordinator, dispatcher, time, logger, cancellationToken);
+
+        // A signal announces the shutdown before StoppingAsync is called.
+        lifetime.ApplicationStopping.Register(() => _ = DrainAsync());
+    }
 
     public bool IsClustered => locator is not null;
 
@@ -42,11 +56,62 @@ public sealed class RotorNodeService(
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
-        IsStopping = true;
+        await DrainAsync().WaitAsync(cancellationToken);
         if (IsClustered)
         {
             await StopAsync(cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Stops dispatching, waits a little for the tasks in flight to be answered, and then closes the streams.
+    /// </summary>
+    private Task DrainAsync()
+    {
+        lock (_gate)
+        {
+            return _draining ??= RunAsync();
+        }
+
+        async Task RunAsync()
+        {
+            IsStopping = true;
+            consumers.Pause();
+            _node?.PauseDispatch();
+            try
+            {
+                if (_node is not null && _drainTimeout > TimeSpan.Zero)
+                {
+                    using var deadline = new CancellationTokenSource(_drainTimeout);
+                    var busy = true;
+                    while (busy)
+                    {
+                        busy = consumers.CountOutstanding() + await _node.CountInFlightAsync(deadline.Token) > 0;
+
+                        // Also after the last one, for its result to be written.
+                        await Task.Delay(DrainPollInterval, deadline.Token);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Could not drain the node");
+            }
+            finally
+            {
+                await streams.CloseAsync();
+            }
+        }
+    }
+
+    private static TimeSpan ReadDrainTimeout(IConfiguration configuration)
+    {
+        var seconds = configuration.GetValue("Rotor:DrainTimeoutSeconds", 5);
+        ArgumentOutOfRangeException.ThrowIfNegative(seconds);
+        return TimeSpan.FromSeconds(seconds);
     }
 
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;

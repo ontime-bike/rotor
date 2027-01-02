@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Net;
@@ -143,6 +144,44 @@ public sealed class GrpcTransportTests
         await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(StatusCode.Unavailable, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task ShutdownAcceptsAcksAndDispatchesNothingNewUntilNothingIsInFlight()
+    {
+        var host = await TestHost.StartAsync("--Rotor:DrainTimeoutSeconds=15");
+        using var consumer = await TestConsumer.SubscribeAsync(host);
+        await host.EnqueueAsync("a", "payload");
+        var task = await consumer.NextTaskAsync();
+
+        host.BeginShutdown();
+        await host.EnqueueAsync("b", "payload");
+        Assert.True(await consumer.IsIdleAsync(TimeSpan.FromSeconds(1)));
+
+        var started = Stopwatch.StartNew();
+        Assert.Equal(AckStatus.Accepted, await consumer.AckAsync(TestConsumer.Complete(task)));
+        var exception = await Assert.ThrowsAsync<RpcException>(() => consumer.NextTaskAsync());
+        Assert.Equal(StatusCode.Unavailable, exception.StatusCode);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"The drain took {started.Elapsed}.");
+        await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task ShutdownDoesNotWaitForATaskInFlightPastTheDrainTimeout()
+    {
+        var host = await TestHost.StartAsync("--Rotor:DrainTimeoutSeconds=2");
+        using var consumer = await TestConsumer.SubscribeAsync(host);
+        await host.EnqueueAsync("a", "payload");
+        await consumer.NextTaskAsync();
+
+        var started = Stopwatch.StartNew();
+        var next = consumer.NextTaskAsync();
+        host.BeginShutdown();
+        var exception = await Assert.ThrowsAsync<RpcException>(() => next);
+
+        Assert.Equal(StatusCode.Unavailable, exception.StatusCode);
+        Assert.InRange(started.Elapsed, TimeSpan.FromSeconds(1.9), TimeSpan.FromSeconds(10));
+        await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
