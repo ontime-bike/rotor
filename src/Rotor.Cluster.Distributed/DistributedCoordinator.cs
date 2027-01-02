@@ -234,6 +234,7 @@ public sealed class DistributedCoordinator(
                 continue;
             }
 
+            _nextPartition = (partitionId + 1) % partitionCount;
             var started = time.GetTimestamp();
             var lease = await store.TryAcquireAsync(partitionId, options.Node, options.LeaseDuration, cancellationToken);
             if (lease is null)
@@ -241,7 +242,6 @@ public sealed class DistributedCoordinator(
                 continue;
             }
 
-            _nextPartition = (partitionId + 1) % partitionCount;
             var held = new Held(lease, started);
             _held[partitionId] = held;
             _opening[partitionId] = held;
