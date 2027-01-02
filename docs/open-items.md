@@ -11,6 +11,9 @@ Left for the owner to decide, to be addressed in later phases.
 ## Reliability
 - `CommitWindow`: a stalled former owner can acknowledge requests that are then lost, and a crash can lose a lease renewal.
 - Acknowledgments for a partition that is moving can be rejected; the task is redelivered when its lease expires.
+- Scaling at 10 million tasks has not been re-measured since recovery was made streaming and bounded. The .NET heap limit (by default 75% of the 4 GiB container limit) may still be too low for the tasks of half the partitions.
+- A partition waiting for a recovery slot has no owner, and requests for it fail after 5 s. Forwarded requests are not retried on `Unavailable`.
+- Closing a partition writes no snapshot, so the next owner replays the WAL since the last one.
 - Node clocks must be synchronized, because lease expiry is an absolute time.
 - Heartbeats can keep a task leased forever; there is no maximum duration.
 - While a node shuts down, a consumer can see `Internal` or `Cancelled` instead of `Unavailable`, so consumers should reconnect after any error.

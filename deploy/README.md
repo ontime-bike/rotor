@@ -195,7 +195,8 @@ storage, which still holds the tasks (`AzureBlob` or `S3`). The chart adds the R
 - **Internal port:** nodes reach each other on pod IPs, port 8082, in plaintext with the cluster token. The chart does
   not set up TLS between nodes or a NetworkPolicy.
 - **Partitions:** `partitionCount` cannot change once the container holds data.
-- **Health:** a node with a faulted partition stops being ready but is not restarted; delete its pod.
+- **Health:** a node releases a faulted partition, to be reopened by itself or another node, and is not ready until then.
+  A node that is shutting down is not ready either.
 - **Autoscaling:** `autoscaling.enabled` scales on CPU. Every change in the number of nodes moves partitions.
 - **Metrics:** set `OTEL_EXPORTER_OTLP_ENDPOINT` through `extraEnv`, or `monitoring.enabled` for an in-cluster
   Prometheus and Grafana (see [Load test](#load-test)). `monitoring.grafana.serviceType=LoadBalancer` exposes

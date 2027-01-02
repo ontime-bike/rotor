@@ -123,10 +123,10 @@ internal sealed class FaultyStorage(IRotorStorage inner) : IRotorStorage
 
     private sealed class Partition(FaultyStorage owner, IPartitionStorage inner) : IPartitionStorage
     {
-        public ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+        public ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
             inner.ReadSnapshotAsync(cancellationToken);
 
-        public IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(CancellationToken cancellationToken) =>
+        public IAsyncEnumerable<Stream> ReadWalAsync(CancellationToken cancellationToken) =>
             inner.ReadWalAsync(cancellationToken);
 
         public async ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken)

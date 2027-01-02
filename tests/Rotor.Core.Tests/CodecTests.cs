@@ -66,4 +66,43 @@ public class CodecTests
         data[6] ^= 0xFF;
         Assert.Throws<InvalidDataException>(() => SnapshotCodec.Decode(data));
     }
+
+    [Fact]
+    public async Task WalFramesLargerThanTheBufferAreReadFromAStreamThatArrivesInPieces()
+    {
+        var large = Enumerable.Range(0, 300_000).Select(i => (byte)i).ToArray();
+        var data = Encode(Entry(1, [1]), Entry(2, large), Entry(3, [3])).ToArray();
+
+        var read = await WalCodec.ReadAsync(new PiecewiseStream(data)).ToListAsync();
+
+        Assert.Equal([1L, 2L, 3L], read.Select(e => e.Sequence));
+        Assert.Equal(large, read[1].Payload!.Value.ToArray());
+    }
+
+    [Fact]
+    public async Task ALargeSnapshotIsReadFromAStreamThatArrivesInPieces()
+    {
+        var tasks = Enumerable.Range(0, 2000)
+            .Select(i => new TaskItem(new QueueId("orders", 9), new string('a', 200) + i, new byte[100], i, 2, TaskState.Scheduled, null))
+            .Append(new TaskItem(new QueueId("orders", 9), "large", new byte[200_000], 1, 2, TaskState.InFlight, 100))
+            .ToArray();
+        var data = SnapshotCodec.Encode(42, 3, tasks).ToArray();
+        var read = new List<TaskItem>();
+
+        var header = await SnapshotCodec.ReadAsync(new PiecewiseStream(data), read.Add);
+
+        Assert.Equal((42L, 3L), header);
+        Assert.Equal(tasks.Select(t => (t.TaskId, t.Payload.Length)), read.Select(t => (t.TaskId, t.Payload.Length)));
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => SnapshotCodec.ReadAsync(new PiecewiseStream(data[..^1]), _ => { }));
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => SnapshotCodec.ReadAsync(new PiecewiseStream([.. data, 0]), _ => { }));
+    }
+
+    // Returns less than asked for, as a download does.
+    private sealed class PiecewiseStream(byte[] data) : MemoryStream(data)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, 1000)], cancellationToken);
+    }
 }

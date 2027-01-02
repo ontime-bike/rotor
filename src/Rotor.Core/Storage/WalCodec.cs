@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Hashing;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Rotor.Core.Storage;
@@ -41,25 +42,30 @@ public static class WalCodec
     }
 
     /// <summary>Decodes a segment, stopping at the first incomplete or corrupt frame (a torn write).</summary>
-    public static IEnumerable<WalEntry> Read(ReadOnlyMemory<byte> segment)
+    public static IEnumerable<WalEntry> Read(ReadOnlyMemory<byte> segment) =>
+        ReadAsync(new MemoryStream(segment.ToArray(), writable: false)).ToBlockingEnumerable();
+
+    public static async IAsyncEnumerable<WalEntry> ReadAsync(
+        Stream segment, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        while (segment.Length >= HeaderSize)
+        var buffer = new StreamBuffer(segment);
+        while (await buffer.TryFillAsync(HeaderSize, cancellationToken))
         {
-            var length = BinaryPrimitives.ReadInt32LittleEndian(segment.Span);
-            var crc = BinaryPrimitives.ReadUInt32LittleEndian(segment.Span[4..]);
-            if (length <= 0 || length > segment.Length - HeaderSize)
+            var header = buffer.Take(HeaderSize);
+            var length = BinaryPrimitives.ReadInt32LittleEndian(header.Span);
+            var crc = BinaryPrimitives.ReadUInt32LittleEndian(header.Span[4..]);
+            if (length <= 0 || !await buffer.TryFillAsync(length, cancellationToken))
             {
                 yield break;
             }
 
-            var body = segment.Slice(HeaderSize, length);
+            var body = buffer.Take(length);
             if (Crc32.HashToUInt32(body.Span) != crc)
             {
                 yield break;
             }
 
             yield return ReadBody(body);
-            segment = segment[(HeaderSize + length)..];
         }
     }
 

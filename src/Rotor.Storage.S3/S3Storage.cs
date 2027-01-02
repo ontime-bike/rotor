@@ -223,6 +223,9 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
         }
     }
 
+    private async Task<Stream> OpenAsync(string key, CancellationToken cancellationToken) =>
+        (await client.GetObjectAsync(bucket, key, cancellationToken)).ResponseStream;
+
     private Task DeleteAsync(string key, CancellationToken cancellationToken) =>
         client.DeleteObjectAsync(bucket, key, cancellationToken);
 
@@ -305,12 +308,12 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
             }
         }
 
-        public async ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+        public async ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
             _manifest.Snapshot is { } key
-                ? await storage.DownloadAsync(key, cancellationToken)
-                : (ReadOnlyMemory<byte>?)null;
+                ? await storage.OpenAsync(key, cancellationToken)
+                : null;
 
-        public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(
+        public async IAsyncEnumerable<Stream> ReadWalAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             // Fetched ahead, because recovery reads one object per flush.
@@ -322,14 +325,14 @@ public sealed class S3Storage(IAmazonS3 client, string bucket) : IRotorStorage
                     pending.Enqueue(storage.DownloadAsync(key, cancellationToken));
                     if (pending.Count == Concurrency)
                     {
-                        yield return await pending.Dequeue();
+                        yield return new MemoryStream(await pending.Dequeue(), writable: false);
                     }
                 }
             }
 
             while (pending.Count > 0)
             {
-                yield return await pending.Dequeue();
+                yield return new MemoryStream(await pending.Dequeue(), writable: false);
             }
         }
 

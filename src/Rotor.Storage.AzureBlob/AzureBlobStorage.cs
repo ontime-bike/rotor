@@ -26,7 +26,7 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
     // The service's limit on the blocks of one blob.
     internal int MaxSegmentBlocks { get; init; } = 50_000;
 
-    // Recovery reads each segment into one buffer. A larger batch gets a segment to itself.
+    // Bounds what a failed download has to repeat. A larger batch gets a segment to itself.
     internal long MaxSegmentBytes { get; init; } = 64 * 1024 * 1024;
 
     public async ValueTask InitializeAsync(int partitionCount, CancellationToken cancellationToken)
@@ -185,17 +185,15 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
             }
         }
 
-        public async ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
-            _manifest.Snapshot is { } name
-                ? await DownloadAsync(name, cancellationToken)
-                : (ReadOnlyMemory<byte>?)null;
+        public async ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+            _manifest.Snapshot is { } name ? await OpenAsync(name, cancellationToken) : null;
 
-        public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(
+        public async IAsyncEnumerable<Stream> ReadWalAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var name in _manifest.Segments.ToArray())
             {
-                yield return await DownloadAsync(name, cancellationToken);
+                yield return await OpenAsync(name, cancellationToken);
             }
         }
 
@@ -290,7 +288,8 @@ public sealed class AzureBlobStorage(BlobContainerClient container) : IRotorStor
             }
         }
 
-        private async Task<ReadOnlyMemory<byte>> DownloadAsync(string name, CancellationToken cancellationToken) =>
-            (await container.GetBlobClient(name).DownloadContentAsync(cancellationToken)).Value.Content.ToMemory();
+        private async Task<Stream> OpenAsync(string name, CancellationToken cancellationToken) =>
+            (await container.GetBlobClient(name).DownloadStreamingAsync(cancellationToken: cancellationToken))
+                .Value.Content;
     }
 }

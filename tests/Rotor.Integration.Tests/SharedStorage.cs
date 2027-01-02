@@ -48,16 +48,16 @@ internal sealed class SharedStorage : IRotorStorage
 
     private sealed class Partition(Data data, int partitionId, long epoch) : IPartitionStorage
     {
-        public ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken)
+        public ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken)
         {
             lock (data)
             {
-                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                    data.Snapshot is null ? null : (ReadOnlyMemory<byte>?)data.Snapshot);
+                return ValueTask.FromResult<Stream?>(
+                    data.Snapshot is null ? null : new MemoryStream(data.Snapshot.ToArray()));
             }
         }
 
-        public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(
+        public async IAsyncEnumerable<Stream> ReadWalAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             byte[][] segments;
@@ -69,7 +69,7 @@ internal sealed class SharedStorage : IRotorStorage
             await Task.Yield();
             foreach (var segment in segments)
             {
-                yield return segment;
+                yield return new MemoryStream(segment.ToArray());
             }
         }
 

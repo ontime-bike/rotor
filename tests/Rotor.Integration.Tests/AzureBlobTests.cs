@@ -27,7 +27,7 @@ public sealed class AzureBlobTests
         await second.AppendWalAsync(Bytes("three"), default);
 
         await using var third = await Storage.OpenPartitionAsync(0, 3, default);
-        Assert.Equal("snapshot", Text((await third.ReadSnapshotAsync(default))!.Value));
+        Assert.Equal("snapshot", Text(await ReadAllAsync((await third.ReadSnapshotAsync(default))!)));
         Assert.Equal(["onetwo", "three"], await ReadWalAsync(third));
     }
 
@@ -43,7 +43,7 @@ public sealed class AzureBlobTests
 
         await foreach (var segment in partition.ReadWalAsync(default))
         {
-            Assert.True(segment.Span.SequenceEqual(batch));
+            Assert.True((await ReadAllAsync(segment)).AsSpan().SequenceEqual(batch));
         }
     }
 
@@ -63,7 +63,7 @@ public sealed class AzureBlobTests
         var segments = new List<byte[]>();
         await foreach (var segment in partition.ReadWalAsync(default))
         {
-            segments.Add(segment.ToArray());
+            segments.Add(await ReadAllAsync(segment));
         }
 
         Assert.Equal([small.Length, large.Length], segments.Select(s => s.Length));
@@ -150,6 +150,14 @@ public sealed class AzureBlobTests
         Assert.Equal([b], await store.HeartbeatAsync(b, duration, default));
     }
 
+    private static async Task<byte[]> ReadAllAsync(Stream stream)
+    {
+        await using var source = stream;
+        var bytes = new MemoryStream();
+        await source.CopyToAsync(bytes);
+        return bytes.ToArray();
+    }
+
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 
     private static string Text(ReadOnlyMemory<byte> bytes) => Encoding.UTF8.GetString(bytes.Span);
@@ -159,7 +167,7 @@ public sealed class AzureBlobTests
         var segments = new List<string>();
         await foreach (var segment in partition.ReadWalAsync(default))
         {
-            segments.Add(Text(segment));
+            segments.Add(Text(await ReadAllAsync(segment)));
         }
 
         return segments;

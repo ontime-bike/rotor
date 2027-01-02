@@ -38,33 +38,79 @@ public static class SnapshotCodec
 
     public static Snapshot Decode(ReadOnlyMemory<byte> data)
     {
-        if (data.Length < 28
-            || Crc32.HashToUInt32(data.Span[..^4]) != BinaryPrimitives.ReadUInt32LittleEndian(data.Span[^4..]))
-        {
-            throw new InvalidDataException("Snapshot is truncated or corrupt.");
-        }
+        var tasks = new List<TaskItem>();
+        var (lastApplied, deletedVersion) = ReadAsync(new MemoryStream(data.ToArray(), writable: false), tasks.Add)
+            .GetAwaiter().GetResult();
+        return new Snapshot(lastApplied, deletedVersion, [.. tasks]);
+    }
 
-        using var reader = new BinaryReader(new MemoryStream(data.ToArray()), Encoding.UTF8);
-        if (reader.ReadUInt32() != Magic)
+    /// <summary>
+    /// Passes on each task as it is read. The checksum is verified last, so the tasks are to be discarded if this throws.
+    /// </summary>
+    public static async Task<(long LastAppliedSequence, long DeletedVersion)> ReadAsync(
+        Stream data, Action<TaskItem> add, CancellationToken cancellationToken = default)
+    {
+        var crc = new Crc32();
+        var reader = new Reader(new StreamBuffer(data, crc), cancellationToken);
+        if ((uint)await reader.Int32Async() != Magic)
         {
             throw new InvalidDataException("Unknown snapshot format.");
         }
 
-        var lastApplied = reader.ReadInt64();
-        var deletedVersion = reader.ReadInt64();
-        var tasks = new TaskItem[reader.ReadInt32()];
-        for (var i = 0; i < tasks.Length; i++)
+        var lastApplied = await reader.Int64Async();
+        var deletedVersion = await reader.Int64Async();
+        var count = await reader.Int32Async();
+        for (var i = 0; i < count; i++)
         {
-            var queue = new QueueId(reader.ReadString(), reader.ReadInt64());
-            var taskId = reader.ReadString();
-            var version = reader.ReadInt64();
-            var scheduleAt = reader.ReadInt64();
-            var state = (TaskState)reader.ReadByte();
-            var lease = reader.ReadInt64();
-            var payload = reader.ReadBytes(reader.ReadInt32());
-            tasks[i] = new TaskItem(queue, taskId, payload, scheduleAt, version, state, lease < 0 ? null : lease);
+            var queue = new QueueId(await reader.StringAsync(), await reader.Int64Async());
+            var taskId = await reader.StringAsync();
+            var version = await reader.Int64Async();
+            var scheduleAt = await reader.Int64Async();
+            var state = (TaskState)await reader.ByteAsync();
+            var lease = await reader.Int64Async();
+            var payload = (await reader.BytesAsync(await reader.Int32Async())).ToArray();
+            add(new TaskItem(queue, taskId, payload, scheduleAt, version, state, lease < 0 ? null : lease));
         }
 
-        return new Snapshot(lastApplied, deletedVersion, tasks);
+        var expected = crc.GetCurrentHashAsUInt32();
+        if ((uint)await reader.Int32Async() != expected || await reader.HasMoreAsync())
+        {
+            throw new InvalidDataException("Snapshot is truncated or corrupt.");
+        }
+
+        return (lastApplied, deletedVersion);
+    }
+
+    private readonly struct Reader(StreamBuffer buffer, CancellationToken cancellationToken)
+    {
+        public async ValueTask<ReadOnlyMemory<byte>> BytesAsync(int count) =>
+            count >= 0 && await buffer.TryFillAsync(count, cancellationToken)
+                ? buffer.Take(count)
+                : throw new InvalidDataException("Snapshot is truncated or corrupt.");
+
+        public ValueTask<bool> HasMoreAsync() => buffer.TryFillAsync(1, cancellationToken);
+
+        public async ValueTask<byte> ByteAsync() => (await BytesAsync(1)).Span[0];
+
+        public async ValueTask<int> Int32Async() => BinaryPrimitives.ReadInt32LittleEndian((await BytesAsync(4)).Span);
+
+        public async ValueTask<long> Int64Async() => BinaryPrimitives.ReadInt64LittleEndian((await BytesAsync(8)).Span);
+
+        // As BinaryWriter writes it: the byte length, 7 bits at a time, then UTF-8.
+        public async ValueTask<string> StringAsync()
+        {
+            var length = 0;
+            for (var shift = 0; shift < 35; shift += 7)
+            {
+                var next = await ByteAsync();
+                length |= (next & 0x7F) << shift;
+                if (next < 0x80)
+                {
+                    return Encoding.UTF8.GetString((await BytesAsync(length)).Span);
+                }
+            }
+
+            throw new InvalidDataException("Snapshot is truncated or corrupt.");
+        }
     }
 }

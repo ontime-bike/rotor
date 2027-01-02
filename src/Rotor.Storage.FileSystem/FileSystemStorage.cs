@@ -166,18 +166,19 @@ public sealed class FileSystemStorage(string rootPath) : IRotorStorage
 
         private string SnapshotPath => Path.Combine(_directory, "snapshot.bin");
 
-        public async ValueTask<ReadOnlyMemory<byte>?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
-            File.Exists(SnapshotPath)
-                ? await File.ReadAllBytesAsync(SnapshotPath, cancellationToken)
-                : (ReadOnlyMemory<byte>?)null;
+        public ValueTask<Stream?> ReadSnapshotAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Stream?>(File.Exists(SnapshotPath) ? File.OpenRead(SnapshotPath) : null);
 
-        public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadWalAsync(
+        public async IAsyncEnumerable<Stream> ReadWalAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var segment in Segments().OrderBy(s => s.Number))
             {
-                yield return await File.ReadAllBytesAsync(segment.Path, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return File.OpenRead(segment.Path);
             }
+
+            await Task.CompletedTask;
         }
 
         public ValueTask AppendWalAsync(ReadOnlyMemory<byte> batch, CancellationToken cancellationToken)
