@@ -11,12 +11,15 @@ namespace Rotor.Core;
 /// <summary>Hosts the partitions assigned to this process and routes requests to them.</summary>
 public sealed class RotorNode : IPartitionHost, IAsyncDisposable
 {
+    /// <summary>Each close snapshot is encoded in memory, so only a few are written at a time.</summary>
+    public const int MaxConcurrentClosingSnapshots = 4;
+
     private readonly ConcurrentDictionary<int, PartitionEngine> _partitions = new();
     private readonly Func<PartitionAssignment, CancellationToken, Task<PartitionEngine>> _start;
     private readonly CancellationTokenSource _stopping = new();
 
     // Not disposed, because a partition may still be closing when the node is.
-    private readonly SemaphoreSlim _closingSnapshots = new(4);
+    private readonly SemaphoreSlim _closingSnapshots = new(MaxConcurrentClosingSnapshots);
     private readonly CancellationTokenSource _snapshotBudget = new();
     private Task _coordination = Task.CompletedTask;
     private Task _refreshing = Task.CompletedTask;

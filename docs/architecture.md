@@ -168,8 +168,8 @@ Because partitions are self-contained, the core engine is identical in both mode
 - Nodes rebalance every `RebalanceIntervalSeconds` and recover at most `MaxConcurrentRecoveries` partitions at a time, leasing each only when its recovery can start. Leases are renewed apart from this.
 - A faulted partition is closed and released, and then reopened under a new epoch.
 - A stopping node first leases no more tasks and reserves no more room on its consumers, while it still takes acknowledgments and heartbeats. Once nothing is in flight, or after `Rotor:DrainTimeoutSeconds` (5 s by default; 0 skips the wait), it closes the streams. This time comes out of the host's shutdown timeout.
-- A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests.
-- A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout for all of them.
+- A node that is shutting down leaves the registry first and hands its partitions over while its server still forwards requests. It closes 4 partitions at a time; the others keep their leases and stay open until their turn.
+- A partition closed for a handover or a shutdown writes a snapshot first, at most 4 at a time and for at most `SnapshotOnCloseTimeoutSeconds`. A stopping node allows two thirds of the host's shutdown timeout (`Rotor:ShutdownTimeoutSeconds`, 50 s by default) for all of them. Keep the timeout below the time the platform allows before it kills the process.
 - Recovery reads the snapshot and WAL as streams. S3 WAL objects, one per flush, are still fetched whole, and writing a snapshot buffers it.
 - Fencing does not compare epochs on each write. The new owner rewrites the partition's manifest and seals its WAL segments, so the former owner's conditional writes fail.
 - Under `CommitWindow`, a stalled former owner can still acknowledge requests until its next flush is refused; those are lost. `Immediate` never acknowledges them.
@@ -257,6 +257,7 @@ Rotor.sln
       "ServiceUri": "" // the same, without keys; defaults to the storage account
     },
     "DrainTimeoutSeconds": 5,
+    "ShutdownTimeoutSeconds": 50,
     "Storage": {
       "Provider": "FileSystem", // "Memory" | "FileSystem" | "AzureBlob" | "S3"
       "ConnectionString": "./data/rotor", // a directory, or an Azure Storage connection string

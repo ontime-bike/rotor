@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
+using Rotor.Core;
 using Rotor.Core.Cluster;
 
 namespace Rotor.Cluster.Distributed;
@@ -17,6 +18,11 @@ public sealed class DistributedOptions
     public TimeSpan? RebalanceInterval { get; init; }
 
     public int MaxConcurrentRecoveries { get; init; } = 4;
+
+    /// <summary>
+    /// How many partitions a stopping node closes at a time; the others keep serving until their turn.
+    /// </summary>
+    public int MaxConcurrentCloses { get; init; } = RotorNode.MaxConcurrentClosingSnapshots;
 }
 
 /// <summary>
@@ -98,12 +104,22 @@ public sealed class DistributedCoordinator(
             }
 
             // Leases stay renewed until each partition has flushed.
-            await Task.WhenAll(_held.Keys.ToArray().Select(id => GiveUpAsync(host, id)));
+            await GiveUpAllAsync(host);
             await renewing.CancelAsync();
             await Task.WhenAll(renewal, faults);
             await Task.WhenAll(_closing.Keys);
             await Task.WhenAll(_opening.Values.Select(held => held.Opened.Task));
         }
+    }
+
+    private async Task GiveUpAllAsync(IPartitionHost host)
+    {
+        // Recoveries are no longer wanted, including those of partitions whose turn to close comes later.
+        await Task.WhenAll(_opening.Values.ToArray().Select(held => held.Cancellation.CancelAsync()));
+        await Parallel.ForEachAsync(
+            _held.Keys.ToArray(),
+            new ParallelOptions { MaxDegreeOfParallelism = options.MaxConcurrentCloses },
+            async (partitionId, _) => await GiveUpAsync(host, partitionId));
     }
 
     private async Task<IReadOnlyList<ClusterNode>> HeartbeatAsync(CancellationToken cancellationToken)

@@ -25,6 +25,11 @@ public static class RotorHost
         var builder = WebApplication.CreateBuilder(args);
         var options = BuildOptions(builder.Configuration.GetSection("Rotor"));
 
+        // Within the 60 s that Kubernetes allows by default. Two thirds of it are for the snapshots of the partitions.
+        var shutdownTimeout = builder.Configuration.GetValue("Rotor:ShutdownTimeoutSeconds", 50);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(shutdownTimeout);
+        builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = TimeSpan.FromSeconds(shutdownTimeout));
+
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(TimeProvider.System);
         var storageSection = builder.Configuration.GetSection("Rotor:Storage");
