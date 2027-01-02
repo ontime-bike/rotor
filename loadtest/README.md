@@ -79,7 +79,7 @@ Each client creates its own queue and `TASKS` tasks in it, and then reschedules 
 |---|---|---|
 | `TASKS` | 10000 | Tasks per client |
 | `QUEUE` | `CLIENT_NAME` | The client's queue (set on the client service in the Compose file) |
-| `PAYLOAD_BYTES` | 256 | Payload size |
+| `PAYLOAD_BYTES` | 256 | Size of the JSON payload, whose `iteration` and `updatedAt` change on every reschedule |
 | `PREFETCH` | 2000 | Unacknowledged tasks per client |
 | `PROCESSING_MS` | 5 | Simulated processing time per task |
 | `RESCHEDULE_MIN_MS`, `RESCHEDULE_MAX_MS` | 1000, 9000 | How far ahead tasks are rescheduled |

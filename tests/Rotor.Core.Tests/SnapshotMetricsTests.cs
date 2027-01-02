@@ -41,6 +41,7 @@ public sealed class SnapshotMetricsTests
         Assert.Contains(recorded.All, m => m.Name == "rotor.snapshots" && m.Reason == reason && m.Result == result && m.Value > 0);
         Assert.Contains(recorded.All, m => m.Name == "rotor.snapshot.duration_ms" && m.Reason == reason && m.Result == result);
         Assert.Equal(!fails, recorded.All.Any(m => m.Name == "rotor.snapshot.size_bytes" && m.Reason == reason && m.Value > 100));
+        Assert.Equal(!fails, recorded.All.Any(m => m.Name == "rotor.snapshot.uncompressed_size_bytes" && m.Reason == reason && m.Value > 100));
     }
 
     // The meter is shared with the tests running alongside, so only what this test's own calls record is kept.

@@ -34,7 +34,8 @@ jobs:
           curl --silent --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/ready
           echo "ROTOR_TEST_MINIO=http://rotor:$secret@127.0.0.1:9000" >> "$GITHUB_ENV"
       - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build
+      # Names the test that hangs, long before the job times out.
+      - run: dotnet test -c Release --no-build --blame-hang-timeout 5m --blame-hang-dump-type none
 
   java:
     runs-on: ubuntu-latest

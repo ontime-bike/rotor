@@ -9,10 +9,12 @@ import io.rotor.client.RotorClientOptions;
 import io.rotor.client.RotorConsumer;
 import io.rotor.client.RotorTask;
 import io.rotor.client.TaskResult;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
@@ -25,6 +27,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class LoadTestClient {
+    private static final String[] WORDS = {
+        "order", "invoice", "retry", "customer", "shipment", "pending", "priority", "warehouse", "payment", "review",
+        "express", "account", "region", "north", "south", "gift"
+    };
+    private static final Pattern PROGRESS = Pattern.compile("\"iteration\":(\\d+),\"updatedAt\":\\d+");
+
     private final String name = setting("CLIENT_NAME", "java");
     private final String queue = setting("QUEUE", name);
     private final int taskCount = number("TASKS", 10_000);
@@ -101,11 +109,10 @@ public final class LoadTestClient {
     }
 
     private void seed(RotorClient client) {
-        byte[] payload = new byte[payloadBytes];
         List<NewRotorTask> tasks = new ArrayList<>(taskCount);
         for (int i = 0; i < taskCount; i++) {
             Instant scheduleAt = Instant.now().plusMillis(ThreadLocalRandom.current().nextInt(maxDelayMs + 1));
-            tasks.add(new NewRotorTask(name + "-" + i, payload, scheduleAt));
+            tasks.add(new NewRotorTask(name + "-" + i, createPayload(name + "-" + i), scheduleAt));
         }
         client.enqueue(queue, tasks);
         System.out.println("Seeded " + taskCount + " tasks in queue " + queue + ".");
@@ -116,17 +123,42 @@ public final class LoadTestClient {
         Thread.sleep(processingMs);
         ThreadLocalRandom random = ThreadLocalRandom.current();
         Instant now = Instant.now();
+        byte[] payload = nextPayload(task, now);
         if (random.nextDouble() < pastRatio) {
-            return TaskResult.reschedule(now.minusMillis(random.nextInt(1, 1000)));
+            return TaskResult.reschedule(now.minusMillis(random.nextInt(1, 1000)), payload);
         }
         int min = subscription.minDelayMs();
         int max = subscription.maxDelayMs();
         // With a fixed period the next run keeps the task's phase, skipping the runs that were missed.
         if (min == max && min > 0) {
             long late = Math.max(0, Duration.between(task.scheduledAt(), now).toMillis());
-            return TaskResult.reschedule(task.scheduledAt().plusMillis((late / min + 1) * min));
+            return TaskResult.reschedule(task.scheduledAt().plusMillis((late / min + 1) * min), payload);
         }
-        return TaskResult.reschedule(now.plusMillis(random.nextInt(min, max + 1)));
+        return TaskResult.reschedule(now.plusMillis(random.nextInt(min, max + 1)), payload);
+    }
+
+    // The same JSON object as SamplePayload.cs writes, padded with notes to PAYLOAD_BYTES.
+    private byte[] createPayload(String taskId) {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        String start = String.format(Locale.ROOT,
+                "{\"task\":\"%s\",\"customer\":%d,\"amount\":%.2f,\"iteration\":0,\"updatedAt\":%d,\"notes\":\"",
+                taskId, random.nextInt(100_000), random.nextInt(100, 100_000) / 100.0, System.currentTimeMillis());
+        int length = Math.max(0, payloadBytes - start.getBytes(StandardCharsets.UTF_8).length - 2);
+        StringBuilder notes = new StringBuilder();
+        while (notes.length() < length) {
+            notes.append(WORDS[random.nextInt(WORDS.length)]).append(' ');
+        }
+        notes.setLength(length);
+        return (start + notes + "\"}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private byte[] nextPayload(RotorTask task, Instant now) {
+        Matcher match = PROGRESS.matcher(new String(task.payload(), StandardCharsets.UTF_8));
+        if (!match.find()) {
+            return createPayload(task.id());
+        }
+        String progress = "\"iteration\":" + (Long.parseLong(match.group(1)) + 1) + ",\"updatedAt\":" + now.toEpochMilli();
+        return match.replaceFirst(progress).getBytes(StandardCharsets.UTF_8);
     }
 
     private void reportEveryFiveSeconds() {

@@ -34,7 +34,8 @@ public static class SnapshotCodec
         long deletedVersion,
         IReadOnlyCollection<TaskItem> tasks,
         CancellationToken cancellationToken = default,
-        Action<int>? written = null)
+        Action<int>? written = null,
+        Action<int>? encoded = null)
     {
         var output = new ChecksumWriteStream(destination, written, cancellationToken);
         // Not disposed if writing fails, as that would write the rest of it.
@@ -77,6 +78,7 @@ public static class SnapshotCodec
             var bytes = piece.GetBuffer().AsMemory(0, (int)piece.Length);
             crc.Append(bytes.Span);
             await compressed.WriteAsync(bytes, cancellationToken);
+            encoded?.Invoke(bytes.Length);
             piece.SetLength(0);
         }
     }

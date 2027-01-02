@@ -854,6 +854,7 @@ public sealed class PartitionEngine : IAsyncDisposable
     {
         var started = _time.GetTimestamp();
         var size = 0L;
+        var uncompressed = 0L;
         var reasonTag = new KeyValuePair<string, object?>("reason", reason);
         var result = "error";
         try
@@ -862,12 +863,14 @@ public sealed class PartitionEngine : IAsyncDisposable
             await _storage!
                 .WriteSnapshotAsync(
                     (destination, token) => SnapshotCodec.WriteAsync(
-                        destination, _sequence, _deletedVersion, _tasks.Values, token, bytes => size += bytes),
+                        destination, _sequence, _deletedVersion, _tasks.Values, token,
+                        bytes => size += bytes, bytes => uncompressed += bytes),
                     cancellationToken)
                 .AsTask()
                 .WaitAsync(cancellationToken);
             result = "ok";
             RotorMetrics.SnapshotSize.Record(size, reasonTag);
+            RotorMetrics.SnapshotUncompressedSize.Record(uncompressed, reasonTag);
             RotorMetrics.CountSnapshot(reason, ok: true);
         }
         finally

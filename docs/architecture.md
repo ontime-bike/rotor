@@ -322,7 +322,7 @@ Expose OpenTelemetry metrics and structured logs per partition:
 - `rotor.tasks.lease_expired` (counter)
 - `rotor.dispatch.lag_ms` (histogram: `now - schedule_at`)
 - `rotor.wal.flush_duration_ms` & `rotor.wal.batch_size` (histograms)
-- `rotor.snapshots` (counter by `reason`: `periodic` or `close`, and `result`: `ok` or `error`), `rotor.snapshot.duration_ms` & `rotor.snapshot.size_bytes` (histograms; size only of those written)
+- `rotor.snapshots` (counter by `reason`: `periodic` or `close`, and `result`: `ok` or `error`), `rotor.snapshot.duration_ms` & `rotor.snapshot.size_bytes` (histograms; size only of those written), `rotor.snapshot.uncompressed_size_bytes` (the same snapshots before compression)
 - `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
 - `rotor.partitions` (gauge by `state`: `open`, `opening`, `closing` or `faulted`) & `rotor.partition.recovery_duration_ms` (histogram by `result`)
 - `rotor.partition.recovery_phase_duration_ms` (histogram by `phase`: `snapshot`, loading it, or `wal`, reading and replaying the log after it) & `rotor.partition.recovery_wal_records` (histogram: records replayed per recovery)

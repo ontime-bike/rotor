@@ -13,5 +13,6 @@ One partition of 156,000 tasks with 256-byte payloads, and 300,000 reschedules i
 | Azurite, random, before | 48.6 MB | 1.1 s | 0.3 + 1.1 s |
 | Azurite, random, after | 43.6 MB | 1.3 s | 0.4 + 0.6 s |
 
-- The load test sends zero payloads, so it overstates what compression saves. Random payloads are the worst case.
+- The load test sent zero payloads when these were measured, which overstates what compression saves. Random payloads are the worst case.
+- 156,000 of the JSON payloads the load test sends now encode to 10.8 MB instead of 48.6 MB, in 0.4 s (no storage).
 - Neither build takes minutes here, so snapshot size and replay do not by themselves explain durations of minutes seen under load.

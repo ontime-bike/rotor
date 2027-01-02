@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Rotor.Cli;
 
 namespace Rotor.Integration.Tests;
@@ -35,6 +36,22 @@ public sealed class CliTests
             Assert.Equal(3, task.Payload.Length);
             Assert.InRange(task.ScheduleAtUnixMs, before, after + 3_600_000);
         }
+    }
+
+    [Fact]
+    public async Task SeededJsonPayloadsMoveOnAtEveryRun()
+    {
+        await using var host = await TestHost.StartAsync();
+
+        await RunAsync(
+            host, "seed", "--create-queue", "--queue", "jobs", "--tasks", "2", "--spread", "1h", "--json-payload");
+
+        var task = await host.Node.GetAsync("jobs", "jobs-1");
+        Assert.NotNull(task);
+        Assert.Equal(256, task.Payload.Length);
+        var next = JsonNode.Parse(SamplePayload.Next("jobs-1", task.Payload.Span, 256))!;
+        Assert.Equal(("jobs-1", 1L), ((string)next["task"]!, (long)next["iteration"]!));
+        Assert.Equal((string)JsonNode.Parse(task.Payload.Span)!["notes"]!, (string)next["notes"]!);
     }
 
     [Fact]

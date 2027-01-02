@@ -19,6 +19,7 @@ public static class RotorCli
           seed --queue NAME --tasks N    Adds N tasks. Tasks that already exist are left untouched
             --spread DURATION            First runs are at random within this time from now (default 0)
             --payload-bytes N            Payload size (default 256)
+        --json-payload               Sends a JSON object of about that size instead of zeros
             --concurrency N              Requests of 500 tasks in flight (default 8)
             --id-prefix TEXT             Task IDs are <prefix>-<number> (default the queue name)
             --create-queue               Creates the queue first if needed
@@ -58,7 +59,7 @@ public static class RotorCli
             {
                 "create-queue" or "delete-queue" => ["queue"],
                 "list-queues" => [],
-                "seed" => ["queue", "tasks", "spread", "payload-bytes", "concurrency", "id-prefix", "create-queue"],
+                "seed" => ["queue", "tasks", "spread", "payload-bytes", "json-payload", "concurrency", "id-prefix", "create-queue"],
                 _ => throw new ArgumentException($"Unknown command '{command}'.")
             };
             var options = Parse(args[1..], [.. allowed, "address", "token"]);
@@ -146,9 +147,10 @@ public static class RotorCli
             {
                 var spreadMs = (long)seed.Spread.TotalMilliseconds;
                 var tasks = Enumerable.Range(0, (int)Math.Min(BatchSize, seed.Tasks - first))
-                    .Select(i => new NewRotorTask(
-                        $"{seed.IdPrefix}-{first + i}",
-                        payload,
+                    .Select(i => $"{seed.IdPrefix}-{first + i}")
+                    .Select(id => new NewRotorTask(
+                        id,
+                        seed.JsonPayload ? SamplePayload.Create(id, seed.PayloadBytes) : payload,
                         DateTimeOffset.UtcNow.AddMilliseconds(Random.Shared.NextInt64(spreadMs + 1))))
                     .ToList();
                 try
@@ -202,7 +204,7 @@ public static class RotorCli
                 throw new ArgumentException($"Unknown option '{args[i]}'.");
             }
 
-            if (name == "create-queue")
+            if (name is "create-queue" or "json-payload")
             {
                 options[name] = "";
             }
@@ -228,7 +230,7 @@ public static class RotorCli
         System.Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
 
     private sealed record SeedSettings(
-        string Queue, long Tasks, TimeSpan Spread, int PayloadBytes, int Concurrency, string IdPrefix)
+        string Queue, long Tasks, TimeSpan Spread, int PayloadBytes, bool JsonPayload, int Concurrency, string IdPrefix)
     {
         public static SeedSettings From(Dictionary<string, string> options, string queue)
         {
@@ -237,6 +239,7 @@ public static class RotorCli
                 Number("tasks", Required(options, "tasks"), 1),
                 Duration(options.GetValueOrDefault("spread") ?? "0s"),
                 (int)Number("payload-bytes", options.GetValueOrDefault("payload-bytes") ?? "256", 0),
+                options.ContainsKey("json-payload"),
                 (int)Number("concurrency", options.GetValueOrDefault("concurrency") ?? "8", 1),
                 options.GetValueOrDefault("id-prefix") ?? queue);
         }
