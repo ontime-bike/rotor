@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Security.Cryptography;
 using Rotor.Core.Engine;
 using Rotor.Storage.FileSystem;
 
@@ -20,7 +21,7 @@ public sealed class SnapshotMetricsTests
         var options = TestNode.Options(snapshotOps: reason == "periodic" ? 1 : 50_000);
 
         var node = await TestNode.StartAsync(storage, new RecordingDispatcher(), TestNode.Clock(), options);
-        await node.EnqueueAsync("a", new byte[100], TestNode.Start.AddHours(1));
+        await node.EnqueueAsync("a", RandomNumberGenerator.GetBytes(100), TestNode.Start.AddHours(1));
         if (reason == "periodic")
         {
             await recorded.WaitForAsync("rotor.snapshots", reason);
@@ -40,6 +41,7 @@ public sealed class SnapshotMetricsTests
         Assert.Contains(recorded.All, m => m.Name == "rotor.snapshots" && m.Reason == reason && m.Result == result && m.Value > 0);
         Assert.Contains(recorded.All, m => m.Name == "rotor.snapshot.duration_ms" && m.Reason == reason && m.Result == result);
         Assert.Equal(!fails, recorded.All.Any(m => m.Name == "rotor.snapshot.size_bytes" && m.Reason == reason && m.Value > 100));
+        Assert.Equal(!fails, recorded.All.Any(m => m.Name == "rotor.snapshot.uncompressed_size_bytes" && m.Reason == reason && m.Value > 100));
     }
 
     // The meter is shared with the tests running alongside, so only what this test's own calls record is kept.

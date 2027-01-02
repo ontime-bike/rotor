@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Rotor.Cli;
 using Rotor.Client;
 
 var address = Setting("ROTOR_ADDRESS", "http://localhost:8080");
@@ -62,10 +63,9 @@ await reporting;
 
 async Task SeedAsync()
 {
-    var payload = new byte[payloadBytes];
     var tasks = Enumerable.Range(0, taskCount).Select(i => new NewRotorTask(
         $"{name}-{i}",
-        payload,
+        SamplePayload.Create($"{name}-{i}", payloadBytes),
         DateTimeOffset.UtcNow.AddMilliseconds(Random.Shared.Next(0, maxDelayMs + 1)))).ToList();
     while (true)
     {
@@ -124,9 +124,10 @@ async Task<TaskResult> ProcessAsync(Subscription subscription, RotorTask task, C
         await Task.Delay(processingMs, cancellationToken);
     }
 
+    var payload = SamplePayload.Next(task.Id, task.Payload.Span, payloadBytes);
     if (Random.Shared.NextDouble() < pastRatio)
     {
-        return TaskResult.Reschedule(TimeSpan.FromMilliseconds(-Random.Shared.Next(1, 1000)));
+        return TaskResult.Reschedule(TimeSpan.FromMilliseconds(-Random.Shared.Next(1, 1000)), payload);
     }
 
     var (_, min, max) = subscription;
@@ -134,10 +135,10 @@ async Task<TaskResult> ProcessAsync(Subscription subscription, RotorTask task, C
     if (min == max && min > 0)
     {
         var late = Math.Max(0, (long)(DateTimeOffset.UtcNow - task.ScheduledAt).TotalMilliseconds);
-        return TaskResult.Reschedule(task.ScheduledAt.AddMilliseconds((late / min + 1) * min));
+        return TaskResult.Reschedule(task.ScheduledAt.AddMilliseconds((late / min + 1) * min), payload);
     }
 
-    return TaskResult.Reschedule(TimeSpan.FromMilliseconds(Random.Shared.Next(min, max + 1)));
+    return TaskResult.Reschedule(TimeSpan.FromMilliseconds(Random.Shared.Next(min, max + 1)), payload);
 }
 
 async Task ReportAsync()

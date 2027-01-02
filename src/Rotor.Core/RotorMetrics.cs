@@ -32,10 +32,15 @@ public static class RotorMetrics
     internal static readonly Histogram<double> SnapshotDuration = Histogram(
         "rotor.snapshot.duration_ms", [50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000, 30000, 60000, 120_000, 300_000, 600_000]);
 
-    internal static readonly Histogram<double> SnapshotSize = Histogram(
-        "rotor.snapshot.size_bytes",
+    private static readonly double[] SnapshotSizeBuckets =
         [1024, 16_384, 262_144, 1_048_576, 4_194_304, 8_388_608, 16_777_216, 33_554_432, 67_108_864,
-            134_217_728, 268_435_456, 1_073_741_824]);
+            134_217_728, 268_435_456, 1_073_741_824];
+
+    internal static readonly Histogram<double> SnapshotSize =
+        Histogram("rotor.snapshot.size_bytes", SnapshotSizeBuckets);
+
+    internal static readonly Histogram<double> SnapshotUncompressedSize =
+        Histogram("rotor.snapshot.uncompressed_size_bytes", SnapshotSizeBuckets);
 
     internal static readonly Histogram<double> RecoveryDuration = Histogram(
         "rotor.partition.recovery_duration_ms",

@@ -115,9 +115,9 @@ Each partition runs a dedicated `PartitionEngine` backed by a bounded `System.Th
 ### Storage Interface (`IRotorStorage`)
 Every partition persists to an isolated prefix (`partitions/{partitionId}/`) using two primitives:
 - **WAL segments**: Append-only binary log of `WalEntry` records (`Enqueue`, `Dispatch`, `Reschedule`, `RequeueExpired`, `Delete`), tagged with the partition's **fencing token** (`Epoch`).
-- **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated.
+- **Snapshots**: Periodic full serialization of the partition's live `TaskItem` map + `LastAppliedSequence`. Once a snapshot is durably written and its manifest updated, older WAL segments are truncated. Snapshots are gzipped at the fastest level; uncompressed ones written by earlier versions are still read.
 
-On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and rebuilds the `CarouselIndex` in memory.
+On partition startup (or failover), `PartitionEngine` loads the latest snapshot, replays all WAL entries with `Sequence > LastAppliedSequence`, and then builds the `CarouselIndex` once from the last state of each task.
 
 Queue definitions live next to the partitions (`queues/`). WAL entries and snapshots name their queue; data written before queues existed cannot be read, so such a deployment has to start from empty storage.
 
@@ -322,7 +322,7 @@ Expose OpenTelemetry metrics and structured logs per partition:
 - `rotor.tasks.lease_expired` (counter)
 - `rotor.dispatch.lag_ms` (histogram: `now - schedule_at`)
 - `rotor.wal.flush_duration_ms` & `rotor.wal.batch_size` (histograms)
-- `rotor.snapshots` (counter by `reason`: `periodic` or `close`, and `result`: `ok` or `error`), `rotor.snapshot.duration_ms` & `rotor.snapshot.size_bytes` (histograms; size only of those written)
+- `rotor.snapshots` (counter by `reason`: `periodic` or `close`, and `result`: `ok` or `error`), `rotor.snapshot.duration_ms` & `rotor.snapshot.size_bytes` (histograms; size only of those written), `rotor.snapshot.uncompressed_size_bytes` (the same snapshots before compression)
 - `rotor.partition.in_flight` & `rotor.partition.scheduled` (gauges)
 - `rotor.partitions` (gauge by `state`: `open`, `opening`, `closing` or `faulted`) & `rotor.partition.recovery_duration_ms` (histogram by `result`)
 - `rotor.partition.recovery_phase_duration_ms` (histogram by `phase`: `snapshot`, loading it, or `wal`, reading and replaying the log after it) & `rotor.partition.recovery_wal_records` (histogram: records replayed per recovery)

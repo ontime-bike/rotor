@@ -32,7 +32,7 @@ seed() {
     local tasks
     tasks=$(awk -v n="$2" -v s="$SCALE" 'BEGIN { t = int(n * s + 0.5); print (t < 1 ? 1 : t) }')
     $ROTOR_CLI seed --create-queue --queue "$1" --tasks "$tasks" --spread "$3" \
-        --payload-bytes "${PAYLOAD_BYTES:-256}" --concurrency "${SEED_CONCURRENCY:-8}"
+        --payload-bytes "${PAYLOAD_BYTES:-256}" --json-payload --concurrency "${SEED_CONCURRENCY:-8}"
 }
 
 seed hourly-8m 8000000 1h

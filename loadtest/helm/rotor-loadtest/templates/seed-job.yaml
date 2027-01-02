@@ -36,7 +36,7 @@ spec:
             - |
               set -e
               {{- range .Values.queues }}
-              dotnet Rotor.Cli.dll seed --create-queue --queue {{ .name }} --tasks {{ include "rotor-loadtest.scaledTasks" (dict "tasks" .tasks "root" $) }} --spread {{ .period }} --payload-bytes {{ $.Values.load.PAYLOAD_BYTES }} --concurrency {{ $.Values.seedConcurrency }}
+              dotnet Rotor.Cli.dll seed --create-queue --queue {{ .name }} --tasks {{ include "rotor-loadtest.scaledTasks" (dict "tasks" .tasks "root" $) }} --spread {{ .period }} --payload-bytes {{ $.Values.load.PAYLOAD_BYTES }} --json-payload --concurrency {{ $.Values.seedConcurrency }}
               {{- end }}
           env:
             - name: ROTOR_ADDRESS
