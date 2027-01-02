@@ -41,6 +41,14 @@ public static class RotorMetrics
         "rotor.partition.recovery_duration_ms",
         [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120_000, 300_000, 600_000]);
 
+    internal static readonly Histogram<double> RecoveryPhaseDuration = Histogram(
+        "rotor.partition.recovery_phase_duration_ms",
+        [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120_000, 300_000, 600_000]);
+
+    internal static readonly Histogram<double> RecoveryWalRecords = Histogram(
+        "rotor.partition.recovery_wal_records",
+        [0, 10, 100, 1000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000]);
+
     private static readonly Counter<long> Transitions = Meter.CreateCounter<long>("rotor.partition.transitions");
 
     private static readonly Counter<long> LeaseOperations =

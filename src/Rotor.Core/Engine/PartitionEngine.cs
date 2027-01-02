@@ -344,6 +344,7 @@ public sealed class PartitionEngine : IAsyncDisposable
             return;
         }
 
+        var started = Stopwatch.GetTimestamp();
         await using (var snapshot = await _storage.ReadSnapshotAsync(cancellationToken))
         {
             if (snapshot is not null)
@@ -353,6 +354,9 @@ public sealed class PartitionEngine : IAsyncDisposable
             }
         }
 
+        RecordRecoveryPhase("snapshot", started);
+        started = Stopwatch.GetTimestamp();
+        var replayed = 0L;
         await foreach (var stream in _storage.ReadWalAsync(cancellationToken))
         {
             await using var segment = stream;
@@ -372,9 +376,17 @@ public sealed class PartitionEngine : IAsyncDisposable
                 Replay(entry);
                 _sequence = entry.Sequence;
                 _opsSinceSnapshot++;
+                replayed++;
             }
         }
+
+        RecordRecoveryPhase("wal", started);
+        RotorMetrics.RecoveryWalRecords.Record(replayed);
     }
+
+    private static void RecordRecoveryPhase(string phase, long started) =>
+        RotorMetrics.RecoveryPhaseDuration.Record(
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds, new KeyValuePair<string, object?>("phase", phase));
 
     private void Replay(WalEntry entry)
     {

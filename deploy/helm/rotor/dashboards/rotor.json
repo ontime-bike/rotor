@@ -18,7 +18,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
@@ -61,7 +61,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
@@ -104,7 +104,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
@@ -147,7 +147,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 0,
+        "y": 1,
         "w": 6,
         "h": 4
       },
@@ -190,7 +190,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 5,
         "w": 12,
         "h": 8
       },
@@ -248,8 +248,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 4,
+        "x": 0,
+        "y": 30,
         "w": 12,
         "h": 8
       },
@@ -316,8 +316,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 12,
+        "x": 12,
+        "y": 79,
         "w": 12,
         "h": 8
       },
@@ -357,8 +357,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 12,
+        "x": 0,
+        "y": 13,
         "w": 12,
         "h": 8
       },
@@ -399,7 +399,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 38,
         "w": 12,
         "h": 8
       },
@@ -449,7 +449,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 5,
         "w": 12,
         "h": 8
       },
@@ -499,7 +499,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 88,
         "w": 12,
         "h": 8
       },
@@ -558,7 +558,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 88,
         "w": 12,
         "h": 8
       },
@@ -617,7 +617,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 113,
         "w": 12,
         "h": 8
       },
@@ -658,7 +658,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 36,
+        "y": 113,
         "w": 12,
         "h": 8
       },
@@ -698,8 +698,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 44,
+        "x": 12,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -739,8 +739,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 44,
+        "x": 0,
+        "y": 79,
         "w": 12,
         "h": 8
       },
@@ -780,8 +780,8 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 52,
+        "x": 12,
+        "y": 71,
         "w": 12,
         "h": 8
       },
@@ -823,8 +823,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 60
+        "x": 12,
+        "y": 13
       },
       "fieldConfig": {
         "defaults": {
@@ -864,8 +864,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 60
+        "x": 0,
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
@@ -905,8 +905,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 68
+        "x": 12,
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -935,14 +935,20 @@
         }
       ]
     },
-    {"id": 21, "title": "Snapshot duration", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 76}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p50 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p95 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 22, "title": "Snapshots by reason and result (last 1m)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 76}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (reason, result) (increase(rotor_snapshots_total[1m]))", "legendFormat": "{{reason}} {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 23, "title": "Snapshot size (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 84}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_size_bytes_bucket[1m])))", "legendFormat": "{{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 24, "title": "Cluster & Rebalancing", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 92}, "panels": []},
-    {"id": 25, "title": "Partitions by node and state", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 93}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (instance, state) (rotor_partitions)", "legendFormat": "{{instance}} {{state}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 26, "title": "Partition recovery duration", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 93}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, result) (rate(rotor_partition_recovery_duration_ms_bucket[1m])))", "legendFormat": "p50 {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rotor_partition_recovery_duration_ms_bucket[1m])))", "legendFormat": "p95 {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 27, "title": "Partition transitions (last 1m)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 101}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (event) (increase(rotor_partition_transitions_total[1m]))", "legendFormat": "{{event}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 28, "title": "Lease operations / s by result", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 101}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (op, result) (rate(rotor_cluster_lease_operations_total[1m]))", "legendFormat": "{{op}} {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
-    {"id": 29, "title": "Lease operation duration (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 109}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, op) (rate(rotor_cluster_lease_operation_duration_ms_bucket[1m])))", "legendFormat": "{{op}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]}
+    {"id": 21, "title": "Snapshot duration", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 96}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p50 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p95 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 22, "title": "Snapshots by reason and result (last 1m)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 96}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (reason, result) (increase(rotor_snapshots_total[1m]))", "legendFormat": "{{reason}} {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 23, "title": "Snapshot size (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 104}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_size_bytes_bucket[1m])))", "legendFormat": "{{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 24, "title": "Cluster & Rebalancing", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 46}, "panels": []},
+    {"id": 25, "title": "Partitions by node and state", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 47}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (instance, state) (rotor_partitions)", "legendFormat": "{{instance}} {{state}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 26, "title": "Partition recovery duration", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 55}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, result) (rate(rotor_partition_recovery_duration_ms_bucket[1m])))", "legendFormat": "p50 {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, result) (rate(rotor_partition_recovery_duration_ms_bucket[1m])))", "legendFormat": "p95 {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 27, "title": "Partition transitions (last 1m)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 47}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (event) (increase(rotor_partition_transitions_total[1m]))", "legendFormat": "{{event}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 28, "title": "Lease operations / s by result", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 63}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (op, result) (rate(rotor_cluster_lease_operations_total[1m]))", "legendFormat": "{{op}} {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 29, "title": "Lease operation duration (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 71}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, op) (rate(rotor_cluster_lease_operation_duration_ms_bucket[1m])))", "legendFormat": "{{op}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 32, "title": "Overview & Throughput", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "panels": []},
+    {"id": 33, "title": "Latency & Lag", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 29}, "panels": []},
+    {"id": 30, "title": "Recovery phase duration: snapshot vs WAL", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 55}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, phase) (rate(rotor_partition_recovery_phase_duration_ms_bucket[1m])))", "legendFormat": "p50 {{phase}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(rotor_partition_recovery_phase_duration_ms_bucket[1m])))", "legendFormat": "p95 {{phase}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 31, "title": "WAL records replayed per recovery (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 63}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(rotor_partition_recovery_wal_records_bucket[1m])))", "legendFormat": "p95", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 34, "title": "Storage, WAL & Snapshots", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 87}, "panels": []},
+    {"id": 35, "title": "Resources", "type": "row", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 112}, "panels": []}
   ]
 }
