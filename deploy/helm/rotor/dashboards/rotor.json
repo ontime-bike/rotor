@@ -934,6 +934,9 @@
           }
         }
       ]
-    }
+    },
+    {"id": 21, "title": "Snapshot duration", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 76}, "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p50 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}, {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_duration_ms_bucket[1m])))", "legendFormat": "p95 {{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 22, "title": "Snapshots by reason and result (last 1m)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 76}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "sum by (reason, result) (increase(rotor_snapshots_total[1m]))", "legendFormat": "{{reason}} {{result}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]},
+    {"id": 23, "title": "Snapshot size (p95)", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 84}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, reason) (rate(rotor_snapshot_size_bytes_bucket[1m])))", "legendFormat": "{{reason}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}]}
   ]
 }
