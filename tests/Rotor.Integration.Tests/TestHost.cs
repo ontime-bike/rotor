@@ -35,6 +35,8 @@ internal sealed class TestHost : IAsyncDisposable
 
     public GrpcChannel Channel => _channel;
 
+    public IServiceProvider Services => _app.Services;
+
     public HttpClient Http { get; }
 
     public string Address { get; private set; } = "";

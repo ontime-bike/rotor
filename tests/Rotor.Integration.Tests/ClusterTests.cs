@@ -1,5 +1,7 @@
 using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Rotor.Cluster.Distributed;
 using Rotor.Core;
 using Rotor.Core.Cluster;
@@ -254,6 +256,47 @@ public sealed class ClusterTests
     }
 
     [Fact]
+    public async Task ALeavingNodeServesThePartitionsWaitingToClose()
+    {
+        var storage = new GatedStorage(_storage);
+        var a = await StartNodeAsync("a", storage: storage, closes: 2);
+        await EventuallyAsync(() => a.Node.OwnedPartitions.Count == Partitions);
+        var node = a.Node;
+        var gate = new TaskCompletionSource();
+        storage.CloseGate = gate;
+
+        var shutdown = a.DisposeAsync().AsTask();
+        try
+        {
+            await EventuallyAsync(() => node.OwnedPartitions.Count == Partitions - 2);
+            await Task.Delay(500);
+
+            Assert.Equal(Partitions - 2, node.OwnedPartitions.Count);
+            var id = Enumerable.Range(0, 100).Select(i => $"task-{i}").First(node.Owns);
+            Assert.True(await node.EnqueueAsync(id, default, DateTimeOffset.UtcNow.AddHours(1)));
+        }
+        finally
+        {
+            gate.SetResult();
+        }
+
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Empty(await _cluster.GetOwnersAsync(default));
+    }
+
+    [Theory]
+    [InlineData(null, 50)]
+    [InlineData("25", 25)]
+    public async Task TheShutdownTimeoutIsConfigurable(string? setting, int seconds)
+    {
+        await using var host = await TestHost.StartAsync(
+            setting is null ? [] : [$"--Rotor:ShutdownTimeoutSeconds={setting}"]);
+
+        var options = host.Services.GetRequiredService<IOptions<HostOptions>>().Value;
+        Assert.Equal(TimeSpan.FromSeconds(seconds), options.ShutdownTimeout);
+    }
+
+    [Fact]
     public async Task ALeavingNodeIsUnlistedAndStillForwardsWhileItHandsOver()
     {
         var storage = new GatedStorage(_storage);
@@ -465,7 +508,7 @@ public sealed class ClusterTests
 
     private async Task<TestHost> StartNodeAsync(
         string nodeId, IClusterStore? store = null, IRotorStorage? storage = null, int recoveries = 4,
-        params string[] settings)
+        int closes = 4, params string[] settings)
     {
         var address = $"http://127.0.0.1:{TestHost.FreePort()}";
         var node = new ClusterNode(nodeId, address);
@@ -479,7 +522,8 @@ public sealed class ClusterTests
                     Node = node,
                     LeaseDuration = TimeSpan.FromSeconds(2),
                     Interval = TimeSpan.FromMilliseconds(100),
-                    MaxConcurrentRecoveries = recoveries
+                    MaxConcurrentRecoveries = recoveries,
+                    MaxConcurrentCloses = closes
                 });
             },
             null,
