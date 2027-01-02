@@ -6,7 +6,7 @@ name: rotor-loadtest-cluster-10m
 # enough during them for a 15 s partition lease to expire, so leases are longer too.
 x-rotor: &rotor
   Rotor__Storage__SnapshotIntervalOps: ${SNAPSHOT_INTERVAL_OPS:-1000000}
-  Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-1800}
+  Rotor__Storage__SnapshotIntervalSeconds: ${SNAPSHOT_INTERVAL_SECONDS:-600}
   Rotor__Cluster__LeaseDurationSeconds: ${LEASE_DURATION_SECONDS:-60}
 
 services:
